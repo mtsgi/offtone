@@ -153,7 +153,7 @@ const showPlaylists = computed(() => !!rootId.value && playlistsOpen.value);
     </UCard>
     <PlaylistBrowser v-if="showPlaylists" id="library-playlists" :key="rootId" />
     <LibraryBrowser
-      v-show="!showPlaylists && tracks.length > 0"
+      v-show="!showPlaylists && (tracks.length > 0 || rootId || needsPermission)"
       :tracks="tracks"
       :directory="directory"
       :folder-path="folderPath"

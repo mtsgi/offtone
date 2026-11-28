@@ -177,6 +177,7 @@ export const usePlayerStore = defineStore("player", () => {
     playAt: player.playAt,
     playAlbum: player.playAlbum,
     playPlaylist: player.playPlaylist,
+    playTrackList: player.playTrackList,
     toggle: player.toggle,
     previous: player.previous,
     next: player.next,

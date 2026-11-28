@@ -369,7 +369,7 @@ export function createPlayer(audio: HTMLAudioElement = new Audio()) {
   function playId(id: number): Promise<void> {
     return playSelection(id);
   }
-  async function playInOrder(tracks: readonly Track[]): Promise<void> {
+  async function playTrackList(tracks: readonly Track[]): Promise<void> {
     if (disposed || !tracks.length) return;
     // Require tracks from the current library. A stale selection may belong to another
     // folder with the same relative paths.
@@ -633,8 +633,9 @@ export function createPlayer(audio: HTMLAudioElement = new Audio()) {
     refreshMetadata: syncMedia,
     refreshPosition: updatePosition,
     playAt,
-    playAlbum: playInOrder,
-    playPlaylist: (tracks: readonly Track[]) => playInOrder(tracks),
+    playAlbum: playTrackList,
+    playPlaylist: playTrackList,
+    playTrackList,
     playId,
     toggle,
     previous,
