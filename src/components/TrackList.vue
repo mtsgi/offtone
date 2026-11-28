@@ -19,6 +19,7 @@ import { trackArtist, trackTitle } from "../lib/music-catalog";
 import { trackActionsHistoryKey } from "../lib/view-history";
 import { usePlayerStore } from "../stores/player";
 import ArtworkImage from "./ArtworkImage.vue";
+import PlaylistTrackAction from "./PlaylistTrackAction.vue";
 
 defineProps<{ tracks: Track[] }>();
 const player = usePlayerStore();
@@ -211,6 +212,7 @@ onBeforeUnmount(closeMenu);
         >
           {{ action.label }}
         </UButton>
+        <PlaylistTrackAction :track="selected" @added="closeMenu" />
       </template>
       <UButton block color="neutral" variant="soft" class="min-h-11" @click="closeMenu">
         閉じる

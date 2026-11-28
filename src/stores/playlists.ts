@@ -1,0 +1,222 @@
+import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
+import { defineStore } from "pinia";
+import { trackId, type RootId } from "../lib/catalog";
+import type { Track } from "../lib/library";
+import {
+  addPlaylistEntry,
+  createPlaylist,
+  deletePlaylist,
+  listPlaylistEntries,
+  listPlaylists,
+  removePlaylistEntry,
+  renamePlaylist,
+  reorderPlaylistEntries,
+  type Playlist,
+  type PlaylistEntry,
+  type PlaylistEntryId,
+  type PlaylistId,
+} from "../lib/playlists";
+import { useLibraryStore } from "./library";
+import { usePlayerStore } from "./player";
+
+export const usePlaylistsStore = defineStore("playlists", () => {
+  const library = useLibraryStore();
+  const player = usePlayerStore();
+  const playlists = shallowRef<Playlist[]>([]);
+  const entries = shallowRef<PlaylistEntry[]>([]);
+  const selectedId = ref<PlaylistId>();
+  const selected = computed(() => playlists.value.find(({ id }) => id === selectedId.value));
+  const pending = ref(false);
+  const error = ref("");
+  const available = computed(() => !!library.rootId && !library.busy && !library.needsPermission);
+  const tracksById = computed(() => new Map(player.tracks.map((track) => [track.id, track])));
+  const items = computed(() =>
+    entries.value.map((entry) => ({ ...entry, track: tracksById.value.get(entry.trackId) })),
+  );
+  let active: { rootId: RootId } | undefined;
+
+  async function run<T>(
+    message: string,
+    request: (rootId: RootId) => Promise<T>,
+    apply: (result: NonNullable<T>) => void,
+  ): Promise<T | undefined> {
+    const scope = active;
+    if (!scope || pending.value) return;
+    pending.value = true;
+    error.value = "";
+    try {
+      const result = await request(scope.rootId);
+      if (scope !== active) return;
+      if (result == null || result === false) {
+        error.value = message;
+        return;
+      }
+      apply(result);
+      return result;
+    } catch {
+      if (scope === active) error.value = message;
+    } finally {
+      if (scope === active) pending.value = false;
+    }
+  }
+
+  function close() {
+    selectedId.value = undefined;
+    entries.value = [];
+    error.value = "";
+  }
+
+  function reload() {
+    return run("プレイリスト一覧を読み込めませんでした。", listPlaylists, (result) => {
+      if (!result.some(({ id }) => id === selectedId.value)) close();
+      playlists.value = result;
+    });
+  }
+
+  watch(
+    () => library.rootId,
+    (rootId) => {
+      // A return to the same root starts a new visit. Late results from a prior
+      // visit must not replace the active list, detail or error.
+      active = rootId ? { rootId } : undefined;
+      close();
+      playlists.value = [];
+      pending.value = false;
+      if (active) void reload();
+    },
+    { immediate: true, flush: "sync" },
+  );
+  onScopeDispose(() => (active = undefined));
+
+  function open(id: PlaylistId) {
+    return run(
+      "プレイリストの曲を読み込めませんでした。一覧を更新してもう一度お試しください。",
+      (rootId) => listPlaylistEntries(rootId, id),
+      (result) => {
+        entries.value = result;
+        selectedId.value = id;
+      },
+    );
+  }
+
+  function create(name: string) {
+    if (!available.value) return;
+    return run(
+      "プレイリストを作成できませんでした。",
+      (rootId) => createPlaylist(rootId, name),
+      (playlist) => {
+        playlists.value = [playlist, ...playlists.value];
+      },
+    );
+  }
+
+  function rename(name: string) {
+    const id = selectedId.value;
+    if (!available.value || !id) return;
+    return run(
+      "名前を保存できませんでした。",
+      (rootId) => renamePlaylist(rootId, id, name),
+      (playlist) => {
+        playlists.value = playlists.value.map((current) =>
+          current.id === id ? playlist : current,
+        );
+      },
+    );
+  }
+
+  function remove() {
+    const id = selectedId.value;
+    if (!available.value || !id) return;
+    return run(
+      "プレイリストを削除できませんでした。",
+      (rootId) => deletePlaylist(rootId, id),
+      () => {
+        playlists.value = playlists.value.filter((playlist) => playlist.id !== id);
+        close();
+      },
+    );
+  }
+
+  function trackForRoot(track: Track) {
+    const rootId = library.rootId;
+    const current = player.resolveTrack(track);
+    if (rootId && current?.id && current.id === trackId(rootId, current.path)) return current.id;
+  }
+
+  function addTrack(id: PlaylistId, track: Track) {
+    if (!available.value) return;
+    const trackId = trackForRoot(track);
+    if (!trackId) return;
+    return run(
+      "曲を追加できませんでした。",
+      (rootId) => addPlaylistEntry(rootId, id, trackId),
+      (entry) => {
+        if (selectedId.value === id) entries.value = [...entries.value, entry];
+      },
+    );
+  }
+
+  function removeEntry(entryId: PlaylistEntryId) {
+    const id = selectedId.value;
+    if (!available.value || !id) return;
+    return run(
+      "曲をプレイリストから削除できませんでした。",
+      (rootId) => removePlaylistEntry(rootId, id, entryId),
+      () => {
+        if (selectedId.value === id)
+          entries.value = entries.value.filter((entry) => entry.id !== entryId);
+      },
+    );
+  }
+
+  function moveEntry(entryId: PlaylistEntryId, offset: -1 | 1) {
+    const id = selectedId.value;
+    if (!available.value || !id) return;
+    const order = [...entries.value];
+    const from = order.findIndex((entry) => entry.id === entryId);
+    const to = from + offset;
+    if (from < 0 || to < 0 || to >= order.length) return;
+    [order[from], order[to]] = [order[to]!, order[from]!];
+    return run(
+      "曲順を保存できませんでした。プレイリストを開き直してもう一度お試しください。",
+      (rootId) =>
+        reorderPlaylistEntries(
+          rootId,
+          id,
+          order.map((entry) => entry.id),
+        ),
+      () => {
+        if (selectedId.value === id)
+          entries.value = order.map((entry, position) => ({ ...entry, position }));
+      },
+    );
+  }
+
+  function play() {
+    if (!available.value || pending.value || !selected.value) return;
+    const tracks = items.value.flatMap(({ track }) => (track ? [track] : []));
+    const missing = items.value.length - tracks.length;
+    if (tracks.length) void player.playPlaylist(tracks);
+    return { playable: tracks.length, missing };
+  }
+
+  return {
+    playlists,
+    selected,
+    items,
+    pending,
+    error,
+    available,
+    reload,
+    open,
+    close,
+    create,
+    rename,
+    remove,
+    canAddTrack: (track: Track) => !!trackForRoot(track),
+    addTrack,
+    removeEntry,
+    moveEntry,
+    play,
+  };
+});

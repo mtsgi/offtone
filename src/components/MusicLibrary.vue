@@ -1,9 +1,11 @@
 <script setup vapor lang="ts">
 import UContainer from "@nuxt/ui/components/Container.vue";
 import { storeToRefs } from "pinia";
+import { computed, ref } from "vue";
 import { useLibraryStore } from "../stores/library";
 import { usePlayerStore } from "../stores/player";
 import LibraryBrowser from "./LibraryBrowser.vue";
+import PlaylistBrowser from "./PlaylistBrowser.vue";
 
 defineProps<{ folderPath: string }>();
 const emit = defineEmits<{ navigateFolder: [path: string] }>();
@@ -12,6 +14,7 @@ const library = useLibraryStore();
 const player = usePlayerStore();
 const {
   directory,
+  rootId,
   folderName,
   permissionFolderName,
   status,
@@ -23,6 +26,8 @@ const {
   analysisCancelled,
 } = storeToRefs(library);
 const { tracks, error: playerError } = storeToRefs(player);
+const playlistsOpen = ref(false);
+const showPlaylists = computed(() => !!rootId.value && playlistsOpen.value);
 </script>
 
 <template>
@@ -35,16 +40,29 @@ const { tracks, error: playerError } = storeToRefs(player);
           <span v-if="folderName && !needsPermission"> · 全 {{ tracks.length }} 曲</span>
         </p>
       </div>
-      <UButton
-        v-if="directory && !needsPermission"
-        color="neutral"
-        variant="outline"
-        icon="i-lucide-refresh-cw"
-        :disabled="busy"
-        @click="library.refresh"
-      >
-        更新
-      </UButton>
+      <div class="flex flex-wrap gap-2">
+        <UButton
+          v-if="rootId"
+          color="neutral"
+          :variant="showPlaylists ? 'soft' : 'outline'"
+          class="min-h-11"
+          :aria-expanded="showPlaylists"
+          :aria-controls="showPlaylists ? 'library-playlists' : undefined"
+          @click="playlistsOpen = !playlistsOpen"
+        >
+          プレイリスト
+        </UButton>
+        <UButton
+          v-if="directory && !needsPermission"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-refresh-cw"
+          :disabled="busy"
+          @click="library.refresh"
+        >
+          更新
+        </UButton>
+      </div>
     </div>
 
     <UAlert
@@ -123,7 +141,7 @@ const { tracks, error: playerError } = storeToRefs(player);
       フォルダーを更新しています。
     </p>
     <UCard v-if="busy && !tracks.length" aria-live="polite"> フォルダーを読み込んでいます。 </UCard>
-    <UCard v-if="!busy && !tracks.length && !needsPermission">
+    <UCard v-if="!showPlaylists && !busy && !tracks.length && !needsPermission">
       <p class="flex items-start gap-2 text-sm text-muted">
         <UIcon name="i-lucide-file-music" class="mt-0.5 shrink-0" aria-hidden="true" />
         {{
@@ -133,8 +151,9 @@ const { tracks, error: playerError } = storeToRefs(player);
         }}
       </p>
     </UCard>
+    <PlaylistBrowser v-if="showPlaylists" id="library-playlists" :key="rootId" />
     <LibraryBrowser
-      v-show="tracks.length > 0"
+      v-show="!showPlaylists && tracks.length > 0"
       :tracks="tracks"
       :directory="directory"
       :folder-path="folderPath"
