@@ -1,5 +1,6 @@
 <script setup vapor lang="ts">
 import UButton from "@nuxt/ui/components/Button.vue";
+import UIcon from "@nuxt/ui/components/Icon.vue";
 import { computed, useId } from "vue";
 import type { Track } from "../lib/library";
 import { useFavoritesStore } from "../stores/favorites";
@@ -15,16 +16,22 @@ const messageId = useId();
     <UButton
       color="neutral"
       :variant="status.saved ? 'soft' : 'ghost'"
-      icon="i-lucide-heart"
-      :ui="{ leadingIcon: status.saved ? 'fill-current' : '' }"
       class="min-h-11 justify-start aria-disabled:opacity-50"
       :aria-pressed="status.saved"
       :aria-disabled="!status.available || !favorites.loaded || status.pending"
       :aria-busy="status.pending"
       :aria-describedby="messageId"
       @click="favorites.toggle(track)"
-      >お気に入り</UButton
     >
+      <UIcon
+        name="i-lucide-heart"
+        mode="svg"
+        aria-hidden="true"
+        class="size-5 shrink-0"
+        :class="{ 'text-primary [&>path]:fill-current': status.saved }"
+      />
+      お気に入り
+    </UButton>
     <div :id="messageId" class="text-sm">
       <p v-if="!status.available" class="text-muted">
         お気に入りを使うには、この曲のフォルダーを開いて保存してください。
