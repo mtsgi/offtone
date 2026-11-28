@@ -136,7 +136,7 @@ describe("library browser", () => {
     expect(document.activeElement).toBe(action(dialog, "再生"));
     expect(
       [...dialog.querySelectorAll("button")].map((button) => button.textContent?.trim()),
-    ).toEqual(["再生", "次に再生", "キューの最後に追加", "曲情報", "閉じる"]);
+    ).toEqual(["再生", "次に再生", "キューの最後に追加", "曲情報", "お気に入り", "閉じる"]);
     expect(player.queue).toBe(queue);
     expect(player.order).toBe(order);
     action(dialog, "次に再生").click();

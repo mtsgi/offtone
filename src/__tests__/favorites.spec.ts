@@ -1,0 +1,336 @@
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { createApp, nextTick, vaporInteropPlugin } from "vue";
+import { createPinia, disposePinia } from "pinia";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { createMemoryHistory, createRouter } from "vue-router";
+import ui from "@nuxt/ui/vue-plugin";
+import App from "../App.vue";
+import { trackId } from "../lib/catalog";
+import { addFavorite, listFavorites, removeFavorite } from "../lib/favorites";
+import { scanDirectory, type MusicDirectory, type Track } from "../lib/library";
+import { loadDirectory, loadPlayback, saveDirectory } from "../lib/storage";
+import { useFavoritesStore } from "../stores/favorites";
+import { useLibraryStore } from "../stores/library";
+import { usePlayerStore } from "../stores/player";
+
+vi.mock("../lib/favorites", { spy: true });
+vi.mock("../lib/library", async (original) => ({
+  ...(await original<typeof import("../lib/library")>()),
+  scanDirectory: vi.fn(),
+}));
+vi.mock("../lib/storage", async (original) => ({
+  ...(await original<typeof import("../lib/storage")>()),
+  loadDirectory: vi.fn(),
+  saveDirectory: vi.fn(),
+}));
+
+function folder(): MusicDirectory {
+  const directory = {
+    name: "Music",
+    isSameEntry: async (other: MusicDirectory) => other === directory,
+    queryPermission: vi.fn().mockResolvedValue("granted"),
+    requestPermission: vi.fn().mockResolvedValue("granted"),
+  } as unknown as MusicDirectory;
+  return directory;
+}
+
+function track(path: string): Track {
+  return {
+    name: path,
+    path,
+    handle: { getFile: async () => new File([], path) } as FileSystemFileHandle,
+  };
+}
+
+let pinia: ReturnType<typeof createPinia>;
+let library: ReturnType<typeof useLibraryStore>;
+let player: ReturnType<typeof usePlayerStore>;
+let favorites: ReturnType<typeof useFavoritesStore>;
+let root: HTMLElement;
+let app: ReturnType<typeof createApp> | undefined;
+let originalFolder: MusicDirectory;
+let otherFolder: MusicDirectory;
+const picker = vi.fn<() => Promise<MusicDirectory>>();
+
+function setupStores() {
+  pinia = createPinia();
+  library = useLibraryStore(pinia);
+  player = usePlayerStore(pinia);
+  favorites = useFavoritesStore(pinia);
+}
+
+function mount() {
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp(App)
+    .use(vaporInteropPlugin)
+    .use(pinia)
+    .use(createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: {} }] }))
+    .use(ui);
+  app.mount(root);
+}
+
+async function openFolder(directory = originalFolder, paths = ["one.mp3", "two.mp3", "three.mp3"]) {
+  picker.mockResolvedValueOnce(directory);
+  vi.mocked(scanDirectory).mockResolvedValueOnce(paths.map(track));
+  await library.selectFolder();
+}
+
+function button(label: string, within: ParentNode = root): HTMLButtonElement {
+  const found = [...within.querySelectorAll("button")].find(
+    (item) => item.getAttribute("aria-label") === label || item.textContent?.trim() === label,
+  );
+  if (!found) throw new Error(`Missing button ${label}`);
+  return found;
+}
+
+function tracksInList() {
+  return [...root.querySelectorAll('[aria-label="曲一覧"] li .min-w-0 > .font-medium')].map(
+    (item) => item.textContent,
+  );
+}
+
+beforeEach(() => {
+  history.replaceState({}, "", "/");
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+  vi.stubGlobal("showDirectoryPicker", picker);
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+      },
+    },
+    close: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = false;
+      },
+    },
+  });
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
+    this: HTMLMediaElement,
+  ) {
+    Object.defineProperty(this, "paused", { configurable: true, value: false });
+    this.dispatchEvent(new Event("play"));
+    return Promise.resolve();
+  });
+  vi.stubGlobal(
+    "URL",
+    Object.assign(class extends URL {}, {
+      createObjectURL: vi.fn().mockReturnValue("blob:audio"),
+      revokeObjectURL: vi.fn(),
+    }),
+  );
+  originalFolder = folder();
+  otherFolder = folder();
+  vi.mocked(loadDirectory).mockResolvedValue(undefined);
+  vi.mocked(saveDirectory).mockImplementation(async (directory) =>
+    directory === originalFolder ? "original" : "other",
+  );
+  setupStores();
+});
+
+afterEach(async () => {
+  app?.unmount();
+  app = undefined;
+  root?.remove();
+  await player.flushPlayback();
+  disposePinia(pinia);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+it("shares favorite state between the track menu, Now Playing, and the favorites tab", async () => {
+  mount();
+  await openFolder();
+  await vi.waitFor(() => expect(favorites.loaded).toBe(true));
+  await player.playAt(0);
+  const { queue, order, currentId } = player;
+  const opener = button("「one」の操作");
+  opener.focus();
+  opener.click();
+  await nextTick();
+  const menu = root.querySelector("dialog[open]")!;
+  const toggle = button("お気に入り", menu);
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  toggle.click();
+  await vi.waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
+  const menuClosed = new Promise<Event>((resolve) =>
+    window.addEventListener("popstate", resolve, { once: true }),
+  );
+  const cancel = new Event("cancel", { cancelable: true });
+  menu.dispatchEvent(cancel);
+  await nextTick();
+  expect(cancel.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(opener);
+  await menuClosed;
+
+  button("再生中の画面を開く").click();
+  await nextTick();
+  const nowPlaying = root.querySelector<HTMLDialogElement>("dialog.now-playing")!;
+  const nowPlayingToggle = button("お気に入り", nowPlaying);
+  expect(nowPlayingToggle.getAttribute("aria-pressed")).toBe("true");
+  nowPlayingToggle.click();
+  await vi.waitFor(() => expect(nowPlayingToggle.getAttribute("aria-pressed")).toBe("false"));
+  expect(player).toMatchObject({ queue, order, currentId, playing: true });
+  button("再生中の画面を閉じる", nowPlaying).click();
+  await vi.waitFor(() => expect(nowPlaying.open).toBe(false));
+
+  const folderTab = root.querySelector<HTMLButtonElement>("#library-tab-folders")!;
+  folderTab.click();
+  folderTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  await nextTick();
+  expect(document.activeElement?.id).toBe("library-tab-favorites");
+  expect(document.activeElement?.getAttribute("aria-selected")).toBe("true");
+  expect(root.textContent).toContain("お気に入りはまだありません。");
+});
+
+it("reports load and save failures and can retry without changing the saved state prematurely", async () => {
+  vi.mocked(listFavorites).mockRejectedValueOnce(new Error("read failed"));
+  vi.mocked(addFavorite).mockRejectedValueOnce(new Error("write failed"));
+  mount();
+  await openFolder();
+  await vi.waitFor(() => expect(favorites.loadError).toBe(true));
+  button("「one」の操作").click();
+  await nextTick();
+  const menu = root.querySelector("dialog[open]")!;
+  const toggle = button("お気に入り", menu);
+  expect(toggle.getAttribute("aria-disabled")).toBe("true");
+  expect(menu.querySelector('[role="alert"]')?.textContent).toContain("読み込めませんでした");
+  button("再読み込み", menu).click();
+  await vi.waitFor(() => expect(toggle.getAttribute("aria-disabled")).toBe("false"));
+
+  toggle.click();
+  toggle.click();
+  await vi.waitFor(() =>
+    expect(menu.querySelector('[role="alert"]')?.textContent).toContain("更新できませんでした"),
+  );
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  expect(addFavorite).toHaveBeenCalledTimes(1);
+  toggle.click();
+  toggle.click();
+  await vi.waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
+  expect(addFavorite).toHaveBeenCalledTimes(2);
+  expect(await listFavorites("original")).toHaveLength(1);
+
+  vi.mocked(removeFavorite).mockRejectedValueOnce(new Error("delete failed"));
+  toggle.click();
+  await vi.waitFor(() => expect(favorites.statusFor(player.tracks[0]!).failed).toBe(true));
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  toggle.click();
+  await vi.waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));
+  expect(await listFavorites("original")).toEqual([]);
+});
+
+it("retains missing references across rescans and a restart with permission recovery", async () => {
+  await openFolder();
+  await vi.waitFor(() => expect(favorites.loaded).toBe(true));
+  const original = player.tracks[0]!;
+  await favorites.toggle(original);
+  vi.mocked(scanDirectory).mockResolvedValueOnce([track("two.mp3")]);
+  await library.refresh();
+  expect(favorites.tracks).toEqual([]);
+  expect(favorites.missingCount).toBe(1);
+  const queue = player.queue;
+  await favorites.playAll();
+  expect(player.queue).toBe(queue);
+  expect(await listFavorites("original")).toMatchObject([{ trackId: original.id }]);
+
+  await openFolder(otherFolder);
+  await vi.waitFor(() => expect(favorites.loaded).toBe(true));
+  expect(favorites.statusFor(player.tracks[0]!).saved).toBe(false);
+  expect(favorites.statusFor(original).available).toBe(false);
+  await favorites.toggle(original);
+  expect(await listFavorites("other")).toEqual([]);
+
+  await player.flushPlayback();
+  disposePinia(pinia);
+  setupStores();
+  vi.mocked(loadDirectory).mockResolvedValueOnce(originalFolder);
+  vi.spyOn(originalFolder, "queryPermission").mockResolvedValueOnce("prompt");
+  await library.restore();
+  expect(library.needsPermission).toBe(true);
+  expect(favorites.tracks).toEqual([]);
+  vi.mocked(scanDirectory).mockResolvedValueOnce([track("one.mp3")]);
+  await library.restorePermission();
+  await vi.waitFor(() => expect(favorites.tracks).toEqual([player.tracks[0]]));
+  expect(favorites.missingCount).toBe(0);
+  expect(player.tracks[0]).not.toBe(original);
+});
+
+it("waits for a previous visit's write when returning to a root and rejects unregistered tracks", async () => {
+  vi.mocked(saveDirectory).mockRejectedValueOnce(new Error("folder not saved"));
+  await openFolder();
+  await favorites.toggle(player.tracks[0]!);
+  expect(library.rootId).toBeUndefined();
+  expect(addFavorite).not.toHaveBeenCalled();
+
+  await openFolder();
+  await vi.waitFor(() => expect(favorites.loaded).toBe(true));
+  let finishWrite!: () => void;
+  const pending = new Promise<void>((resolve) => (finishWrite = resolve));
+  const persistence = await vi.importActual<typeof import("../lib/favorites")>("../lib/favorites");
+  vi.mocked(addFavorite).mockImplementationOnce(async (rootId, id) => {
+    await pending;
+    return persistence.addFavorite(rootId, id);
+  });
+  const write = favorites.toggle(player.tracks[0]!);
+  await openFolder(otherFolder);
+  await vi.waitFor(() => expect(favorites.loaded).toBe(true));
+  expect(favorites.tracks).toEqual([]);
+  await openFolder();
+  expect(favorites.loading).toBe(true);
+  finishWrite();
+  await write;
+  await vi.waitFor(() => expect(favorites.tracks).toEqual([player.tracks[0]]));
+});
+
+it("plays all available favorites newest first regardless of search and persists the replacement queue", async () => {
+  mount();
+  await openFolder();
+  const firstId = trackId("original", "one.mp3");
+  const secondId = trackId("original", "two.mp3");
+  await vi.waitFor(() => expect(favorites.loaded).toBe(true));
+  const date = vi.spyOn(Date, "now").mockReturnValue(10);
+  await favorites.toggle(player.tracks[0]!);
+  date.mockReturnValue(20);
+  await favorites.toggle(player.tracks[1]!);
+  date.mockRestore();
+  await nextTick();
+  button("お気に入り").click();
+  await nextTick();
+  expect(tracksInList()).toEqual(["two", "one"]);
+
+  const queue = player.queue;
+  (button("「one」の操作").previousElementSibling as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(player.current?.id).toBe(firstId));
+  expect(player.queue).toBe(queue);
+  player.setShuffle(true);
+  player.setRepeat("one");
+  const search = root.querySelector<HTMLInputElement>("#library-search")!;
+  search.value = "one";
+  search.dispatchEvent(new Event("input"));
+  await nextTick();
+  expect(tracksInList()).toEqual(["one"]);
+  expect(root.textContent).toContain("シャッフルを解除します。");
+  expect(root.textContent).toContain("1曲リピートを解除します。");
+  button("お気に入りをすべて再生").click();
+  await vi.waitFor(() => expect(player.current?.id).toBe(secondId));
+  expect(player.shuffle).toBe(false);
+  expect(player.repeat).toBe("off");
+  expect(player.queue.map((entry) => entry.track.id)).toEqual([secondId, firstId]);
+  await player.flushPlayback();
+  expect(await loadPlayback("original")).toMatchObject({
+    queue: [secondId, firstId],
+    shuffle: false,
+    repeat: "off",
+  });
+  player.setRepeat("all");
+  await favorites.playAll();
+  expect(player.repeat).toBe("all");
+});
