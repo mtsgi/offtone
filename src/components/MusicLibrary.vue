@@ -4,6 +4,7 @@ import { storeToRefs } from "pinia";
 import { useLibraryStore } from "../stores/library";
 import { usePlayerStore } from "../stores/player";
 import LibraryBrowser from "./LibraryBrowser.vue";
+import PlayHistory from "./PlayHistory.vue";
 
 defineProps<{ folderPath: string }>();
 const emit = defineEmits<{ navigateFolder: [path: string] }>();
@@ -133,6 +134,7 @@ const { tracks, error: playerError } = storeToRefs(player);
         }}
       </p>
     </UCard>
+    <PlayHistory />
     <LibraryBrowser
       v-show="tracks.length > 0"
       :tracks="tracks"

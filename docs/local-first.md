@@ -83,15 +83,23 @@ if (entries) {
 
 ### 再生履歴と集計（#46）
 
-`src/lib/play-history.ts` の `recordPlay(rootId, { id, trackId, playedAt })` は履歴イベントの追加と集計の更新を同じトランザクションで行う。再生試行ごとに一意な ID を発行し、失敗後の再試行では ID と日時を再利用する。すでに記録された ID は `false` を返し、再生回数は加算しない。日時が前後して届いた場合も `lastPlayedAt` は最新の日時を保持する。
+現在のフォルダーに永続 Track ID がある曲を、実聴時間が 30 秒と曲長の半分のうち短い方に達した時点で、試行ごとに 1 回記録する。短い曲も同じ比率で判定し、曲長が不明または 0 の間は 30 秒を使う。再生開始後の音源位置の前進分を再生速度で割って加算する。一時停止やバッファ待ちの間、シークや復元で飛ばした時間は加算しない。再生を続けながら画面が非表示になった場合も、受信できたメディアイベントと表示状態の切り替え時点から進行分を観測する。OS による強制終了などで観測できなかった進行分は失われる。
 
-`listPlayHistory(rootId, limit?)` はイベントを日時降順で返す。`listPlayStats(rootId, order?, limit?)` は `"recent"`（既定、最終再生日時降順）と `"most-played"`（再生回数降順、同数なら最終再生日時降順）を選べる。上限を指定すると索引から必要件数までを読み取る。`getPlayStats(rootId, trackId)` は未集計なら `undefined` を返す。`clearPlayHistory(rootId)` は指定ルートの履歴と集計を同じトランザクションで削除する。現在の集計はクリア後に記録された全イベントが対象で、保持期間や保持件数上限は #46 で定義する。
+手動での曲選択、自動遷移、リピートは新しい再生試行を始める。同じ音源を開いたまま一時停止・中断から再開する場合は同じ試行を続ける。音源を開き直す場合、エラーから別の曲へ移る場合、PWA 更新や再読み込み後に再生を開始する場合は新しい試行になる。復元したキュー・選択・再生位置だけでは記録しない。保存は非同期で行い、失敗はライブラリの「再生履歴」に表示する。
+
+`recordPlay(rootId, { id, trackId, startedAt, playedAt })` は履歴イベントの追加、集計の更新、保持上限の適用を同じトランザクションで行う。再試行では ID と日時を再利用する。各フォルダーの履歴イベントは記録日時順で最新 1,000 件を保持し、日数による期限は設けない。再生回数と最終再生日時は、履歴を削除するまでの全記録が対象で、上限で消えたイベントも集計に含む。保持範囲から外れた日時・ID の境界を `settings` の `["play-history-retention", rootId]` に保存する。同一 ID や保持範囲から外れた古いイベントは `false` を返す。日時が前後して届いた場合も `lastPlayedAt` は最新の日時を保持する。
+
+`clearPlayHistory(rootId)` は確認時の時刻を境界として、指定フォルダーの履歴と集計を削除する。削除時刻も同じトランザクションで保存し、削除時刻以前に始まった試行からの遅延書き込みを防ぐ。同一画面の未記録の試行は削除操作の開始時点で無効にする。`startedAt` を省略した呼び出しでは `playedAt` を使用する。
+
+ライブラリの「再生履歴」から「最近聴いた曲」「よく聴く曲」を開ける。各一覧は上位 100 曲を表示する。「最近聴いた曲」は最終再生日時降順、「よく聴く曲」は再生回数降順で同数の場合は最終再生日時降順。残る同順位は Track ID 降順で固定する。見つからない曲も集計を保持し、再生可能な曲は共通の `TrackList` と一覧の再生ボタンから再生できる。
+
+`listPlayHistory(rootId, limit?)` はイベントを日時降順で返す。`listPlayStats(rootId, order?, limit?)` は `"recent"`（既定）と `"most-played"` を選べる。上限を指定すると索引から必要件数までを読み取る。`getPlayStats(rootId, trackId)` は未集計の場合に `undefined` を返す。
 
 ```ts
 import { listPlayStats, recordPlay } from "@/lib/play-history";
 
 // 記録条件を満たしたときに一度だけ作成し、失敗時は同じ event を渡す。
-const event = { id: crypto.randomUUID(), trackId, playedAt: Date.now() };
+const event = { id: crypto.randomUUID(), trackId, startedAt, playedAt: Date.now() };
 await recordPlay(rootId, event);
 const recent = await listPlayStats(rootId, "recent", 20);
 const mostPlayed = await listPlayStats(rootId, "most-played", 20);

@@ -21,6 +21,7 @@ import { usePlayerStore } from "../stores/player";
 import ArtworkImage from "./ArtworkImage.vue";
 
 defineProps<{ tracks: Track[] }>();
+const slots = defineSlots<{ "track-detail"?(props: { track: Track }): unknown }>();
 const player = usePlayerStore();
 const { current, playing, tracks: libraryTracks } = storeToRefs(player);
 const history = inject(trackActionsHistoryKey, undefined);
@@ -141,6 +142,9 @@ onBeforeUnmount(closeMenu);
               .filter(Boolean)
               .join(" · ")
           }}</span>
+          <span v-if="slots['track-detail']" class="block text-xs text-muted">
+            <slot name="track-detail" :track="track" />
+          </span>
         </span>
         <UBadge v-if="current?.path === track.path" color="neutral" variant="subtle">{{
           playing ? "再生中" : "選択中"
