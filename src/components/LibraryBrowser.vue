@@ -14,17 +14,19 @@ import { SORT_KEYS, SORT_LABELS } from "../lib/settings";
 import { usePlayerStore } from "../stores/player";
 import { useSettingsStore } from "../stores/settings";
 import ArtworkImage from "./ArtworkImage.vue";
+import FavoritesView from "./FavoritesView.vue";
 import FolderBrowser from "./FolderBrowser.vue";
 import TrackList from "./TrackList.vue";
 
 const props = defineProps<{ tracks: Track[]; directory?: MusicDirectory; folderPath?: string }>();
 const emit = defineEmits<{ navigateFolder: [path: string] }>();
-type View = "tracks" | "albums" | "artists" | "folders";
+type View = "tracks" | "albums" | "artists" | "folders" | "favorites";
 const tabs: { id: View; label: string }[] = [
   { id: "tracks", label: "曲" },
   { id: "albums", label: "アルバム" },
   { id: "artists", label: "アーティスト" },
   { id: "folders", label: "フォルダー" },
+  { id: "favorites", label: "お気に入り" },
 ];
 const view = ref<View>("tracks");
 const query = ref("");
@@ -160,11 +162,7 @@ watch([catalog, selected, view], () => {
 
 <template>
   <section aria-label="ライブラリの閲覧" class="space-y-4">
-    <div
-      role="tablist"
-      aria-label="ライブラリ表示"
-      class="grid grid-cols-4 border-b border-default"
-    >
+    <div role="tablist" aria-label="ライブラリ表示" class="flex flex-wrap border-b border-default">
       <button
         v-for="tab in tabs"
         :id="`library-tab-${tab.id}`"
@@ -174,7 +172,7 @@ watch([catalog, selected, view], () => {
         :aria-selected="view === tab.id"
         aria-controls="library-panel"
         :tabindex="view === tab.id ? 0 : -1"
-        class="min-h-11 border-b-2 px-1 text-xs font-medium focus-visible:outline-2 sm:text-base"
+        class="min-h-11 flex-1 border-b-2 px-1 text-xs font-medium whitespace-nowrap focus-visible:outline-2 sm:text-base"
         :class="view === tab.id ? 'border-primary text-primary' : 'border-transparent text-muted'"
         @click="setView(tab.id)"
         @keydown="keyTab($event, tab.id)"
@@ -360,6 +358,7 @@ watch([catalog, selected, view], () => {
         :root-name="directory?.name"
         @navigate-folder="emit('navigateFolder', $event)"
       />
+      <FavoritesView v-else-if="view === 'favorites'" :query="query" />
       <template v-else
         ><p v-if="!artistResults.length" class="py-6 text-sm text-muted">
           検索に一致するアーティストがありません。

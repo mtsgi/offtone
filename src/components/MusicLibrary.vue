@@ -12,6 +12,7 @@ const library = useLibraryStore();
 const player = usePlayerStore();
 const {
   directory,
+  rootId,
   folderName,
   permissionFolderName,
   status,
@@ -134,7 +135,7 @@ const { tracks, error: playerError } = storeToRefs(player);
       </p>
     </UCard>
     <LibraryBrowser
-      v-show="tracks.length > 0"
+      v-show="tracks.length > 0 || rootId || needsPermission"
       :tracks="tracks"
       :directory="directory"
       :folder-path="folderPath"

@@ -7,6 +7,7 @@ import { usePlayerStore } from "../stores/player";
 import type { RepeatMode } from "../lib/player";
 import { formatTime } from "../lib/format-time";
 import ArtworkImage from "./ArtworkImage.vue";
+import FavoriteToggle from "./FavoriteToggle.vue";
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: [] }>();
@@ -107,6 +108,7 @@ onBeforeUnmount(hide);
         <p v-if="current?.metadata?.album" class="truncate text-sm text-muted">
           {{ current.metadata.album }}
         </p>
+        <FavoriteToggle v-if="open && current" :track="current" />
         <p v-if="error" class="text-sm text-error" role="alert">{{ error }}</p>
       </div>
       <div class="now-playing-controls">
