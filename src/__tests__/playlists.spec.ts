@@ -48,7 +48,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-async function selectRoot(id: string, tracks: Track[]) {
+async function openRoot(id: string, tracks: Track[]) {
   picker.mockResolvedValue({
     name: id,
     isSameEntry: async () => false,
@@ -56,8 +56,21 @@ async function selectRoot(id: string, tracks: Track[]) {
   vi.mocked(scanDirectory).mockResolvedValue(tracks);
   vi.mocked(saveDirectory).mockResolvedValue(id);
   await library.selectFolder();
-  await vi.waitFor(() => expect(playlists.pending).toBe(false));
   expect(library.rootId).toBe(id);
+}
+
+async function selectRoot(id: string, tracks: Track[]) {
+  await openRoot(id, tracks);
+  await vi.waitFor(() => expect(playlists.pending).toBe(false));
+}
+
+function mountLibrary() {
+  app = createApp({ render: () => h(MusicLibrary, { folderPath: "" }) })
+    .use(vaporInteropPlugin)
+    .use(pinia)
+    .use(createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: {} }] }))
+    .use(ui);
+  app.mount(root);
 }
 
 function button(text: string, scope: ParentNode = root) {
@@ -137,12 +150,7 @@ describe("playlists", () => {
     const a = song("a.mp3");
     const b = song("b.mp3");
     await selectRoot(firstRoot, [a, b]);
-    app = createApp({ render: () => h(MusicLibrary, { folderPath: "" }) })
-      .use(vaporInteropPlugin)
-      .use(pinia)
-      .use(createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: {} }] }))
-      .use(ui);
-    app.mount(root);
+    mountLibrary();
     await nextTick();
 
     button("プレイリスト").click();
@@ -182,6 +190,13 @@ describe("playlists", () => {
       await nextTick();
       const dialog = root.querySelector("dialog")!;
       expect(dialog.open).toBe(true);
+      if (create) {
+        const favorite = button("お気に入り", dialog);
+        await vi.waitFor(() => expect(favorite.getAttribute("aria-disabled")).toBe("false"));
+        favorite.click();
+        await vi.waitFor(() => expect(favorite.getAttribute("aria-pressed")).toBe("true"));
+        expect(dialog.open).toBe(true);
+      }
       button("プレイリストに追加", dialog).click();
       await vi.waitFor(() => expect(button("新しいプレイリスト", dialog).disabled).toBe(false));
       if (create) {
@@ -207,9 +222,10 @@ describe("playlists", () => {
     await nextTick();
     const [first, duplicate, last] = playlists.items.map(({ id }) => id);
     root.querySelector<HTMLButtonElement>('[aria-label="2 曲目を下へ移動"]')!.click();
-    await vi.waitFor(() =>
-      expect(playlists.items.map(({ id }) => id)).toEqual([first, last, duplicate]),
-    );
+    await vi.waitFor(() => {
+      expect(playlists.pending).toBe(false);
+      expect(playlists.items.map(({ id }) => id)).toEqual([first, last, duplicate]);
+    });
     root.querySelector<HTMLButtonElement>('[aria-label="1 曲目をプレイリストから削除"]')!.click();
     await vi.waitFor(() => expect(playlists.items.map(({ id }) => id)).toEqual([last, duplicate]));
     expect(
@@ -230,6 +246,27 @@ describe("playlists", () => {
     expect(await database.listPlaylists(firstRoot)).toMatchObject([{ name: "From menu" }]);
     expect(player).toMatchObject({ currentId, playing: true });
     expect(player.tracks.map(({ path }) => path)).toEqual(["a.mp3", "b.mp3"]);
+  });
+
+  it("keeps favorites and playlists accessible when the registered library has no tracks", async () => {
+    mountLibrary();
+    await nextTick();
+    const browser = root.querySelector<HTMLElement>('section[aria-label="ライブラリの閲覧"]')!;
+    expect(browser.style.display).toBe("none");
+    await selectRoot(firstRoot, []);
+    expect(browser.style.display).not.toBe("none");
+    root.querySelector<HTMLButtonElement>("#library-tab-favorites")!.click();
+    await vi.waitFor(() => expect(browser.textContent).toContain("お気に入りはまだありません。"));
+
+    button("プレイリスト").click();
+    await nextTick();
+    expect(browser.style.display).toBe("none");
+    expect(root.querySelector("#library-playlists")?.textContent).toContain(
+      "プレイリストがありません。",
+    );
+    button("プレイリスト").click();
+    await nextTick();
+    expect(browser.style.display).not.toBe("none");
   });
 
   it("skips missing entries, retains duplicates across restart and uses returned tracks on the next play", async () => {
@@ -330,6 +367,93 @@ describe("playlists", () => {
       { id: first.id, name: "First renamed" },
     ]);
     expect(await database.listPlaylistEntries(secondRoot, second.id)).toEqual([]);
+  });
+
+  it.each(["commit", "reject"] as const)(
+    "waits for a previous visit's entry write to %s before reloading a root",
+    async (outcome) => {
+      const saved = await database.createPlaylist(firstRoot, "Original");
+      await selectRoot(firstRoot, [song("a.mp3")]);
+      await playlists.open(saved.id);
+      const gate = deferred<void>();
+      const addEntry = database.addPlaylistEntry;
+      vi.spyOn(database, "addPlaylistEntry").mockImplementationOnce(async (...args) => {
+        await gate.promise;
+        if (outcome === "reject") throw new Error("Write failed");
+        return addEntry(...args);
+      });
+      const late = playlists.addTrack(saved.id, player.tracks[0]!);
+      const readList = vi.spyOn(database, "listPlaylists");
+
+      try {
+        await selectRoot(secondRoot, []);
+        expect(await playlists.create("Second root")).toMatchObject({ rootId: secondRoot });
+        await openRoot(firstRoot, [song("a.mp3")]);
+        expect(playlists.pending).toBe(true);
+        expect(playlists.selected).toBeUndefined();
+        expect(playlists.playlists).toEqual([]);
+        expect(readList).not.toHaveBeenCalledWith(firstRoot);
+      } finally {
+        gate.resolve();
+        await late;
+      }
+      expect(await late).toBeUndefined();
+      await vi.waitFor(() => expect(playlists.pending).toBe(false));
+      expect(playlists.error).toBe("");
+      expect(playlists.playlists.map(({ id }) => id)).toEqual([saved.id]);
+      await playlists.open(saved.id);
+      expect(playlists.items.map(({ trackId }) => trackId)).toEqual(
+        outcome === "commit" ? [trackId(firstRoot, "a.mp3")] : [],
+      );
+    },
+  );
+
+  it("keeps database update order after creating, renaming and editing entries", async () => {
+    const a = song("a.mp3");
+    const b = song("b.mp3");
+    await selectRoot(firstRoot, [a, b]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(100);
+    vi.spyOn(crypto, "randomUUID")
+      .mockReturnValueOnce("f0000000-0000-4000-8000-000000000000")
+      .mockReturnValueOnce("00000000-0000-4000-8000-000000000000");
+    const first = (await playlists.create("First"))!;
+    const second = (await playlists.create("Second"))!;
+
+    expect(playlists.playlists).toEqual([first, second]);
+    expect(playlists.playlists).toEqual(await database.listPlaylists(firstRoot));
+
+    now.mockReturnValue(200);
+    await playlists.open(second.id);
+    await playlists.rename("Second renamed");
+    expect(playlists.playlists.map(({ id, updatedAt }) => [id, updatedAt])).toEqual([
+      [second.id, 200],
+      [first.id, 100],
+    ]);
+    const toRemove = await playlists.addTrack(second.id, player.tracks[0]!);
+
+    now.mockReturnValue(300);
+    const toMove = await playlists.addTrack(first.id, player.tracks[0]!);
+    await playlists.addTrack(first.id, player.tracks[1]!);
+    expect(playlists.playlists.map(({ id, updatedAt }) => [id, updatedAt])).toEqual([
+      [first.id, 300],
+      [second.id, 200],
+    ]);
+
+    now.mockReturnValue(400);
+    await playlists.removeEntry(toRemove!.id);
+    expect(playlists.playlists.map(({ id, updatedAt }) => [id, updatedAt])).toEqual([
+      [second.id, 400],
+      [first.id, 300],
+    ]);
+
+    now.mockReturnValue(500);
+    await playlists.open(first.id);
+    await playlists.moveEntry(toMove!.id, 1);
+    expect(playlists.playlists.map(({ id, updatedAt }) => [id, updatedAt])).toEqual([
+      [first.id, 500],
+      [second.id, 400],
+    ]);
+    expect(playlists.playlists).toEqual(await database.listPlaylists(firstRoot));
   });
 
   it("keeps a newer playback selection if a playlist file read finishes late", async () => {

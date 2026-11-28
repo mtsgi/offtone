@@ -19,6 +19,10 @@ import {
 import { useLibraryStore } from "./library";
 import { usePlayerStore } from "./player";
 
+interface RootVisit {
+  rootId: RootId;
+}
+
 export const usePlaylistsStore = defineStore("playlists", () => {
   const library = useLibraryStore();
   const player = usePlayerStore();
@@ -33,12 +37,13 @@ export const usePlaylistsStore = defineStore("playlists", () => {
   const items = computed(() =>
     entries.value.map((entry) => ({ ...entry, track: tracksById.value.get(entry.trackId) })),
   );
-  let active: { rootId: RootId } | undefined;
+  const pendingWrites = new Map<RootId, Promise<unknown>>();
+  let active: RootVisit | undefined;
 
   async function run<T>(
     message: string,
     request: (rootId: RootId) => Promise<T>,
-    apply: (result: NonNullable<T>) => void,
+    apply: (result: NonNullable<T>, visit: RootVisit) => void | Promise<void>,
   ): Promise<T | undefined> {
     const scope = active;
     if (!scope || pending.value) return;
@@ -51,13 +56,33 @@ export const usePlaylistsStore = defineStore("playlists", () => {
         error.value = message;
         return;
       }
-      apply(result);
-      return result;
+      await apply(result, scope);
+      if (scope === active) return result;
     } catch {
       if (scope === active) error.value = message;
     } finally {
       if (scope === active) pending.value = false;
     }
+  }
+
+  function save<T>(
+    message: string,
+    request: (rootId: RootId) => Promise<T>,
+    apply: (result: NonNullable<T>, visit: RootVisit) => void | Promise<void>,
+  ) {
+    return run(
+      message,
+      async (rootId) => {
+        const write = request(rootId);
+        pendingWrites.set(rootId, write);
+        try {
+          return await write;
+        } finally {
+          pendingWrites.delete(rootId);
+        }
+      },
+      apply,
+    );
   }
 
   function close() {
@@ -66,11 +91,44 @@ export const usePlaylistsStore = defineStore("playlists", () => {
     error.value = "";
   }
 
-  function reload() {
-    return run("プレイリスト一覧を読み込めませんでした。", listPlaylists, (result) => {
-      if (!result.some(({ id }) => id === selectedId.value)) close();
-      playlists.value = result;
+  function setPlaylists(saved: Playlist[]) {
+    if (selectedId.value && !saved.some(({ id }) => id === selectedId.value)) close();
+    playlists.value = saved;
+  }
+
+  function upsertPlaylist(playlist: Playlist) {
+    const remaining = playlists.value.filter(({ id }) => id !== playlist.id);
+    // The database cursor reads ties in descending primary-key order.
+    playlists.value = [...remaining, playlist].sort((a, b) => {
+      const byUpdatedAt = b.updatedAt - a.updatedAt;
+      if (byUpdatedAt || a.id === b.id) return byUpdatedAt;
+      return a.id < b.id ? 1 : -1;
     });
+  }
+
+  function reload() {
+    const scope = active;
+    return run(
+      "プレイリスト一覧を読み込めませんでした。",
+      async (rootId) => {
+        // A previous visit's write may still commit after this root is selected again.
+        const write = pendingWrites.get(rootId);
+        if (write) await write.catch(() => {});
+        if (scope === active) return listPlaylists(rootId);
+      },
+      setPlaylists,
+    );
+  }
+
+  async function refreshListAfterEntryEdit(scope: RootVisit) {
+    // Entry mutations also update the parent's timestamp in IndexedDB.
+    try {
+      const saved = await listPlaylists(scope.rootId);
+      if (scope === active) setPlaylists(saved);
+    } catch {
+      if (scope === active)
+        error.value = "変更は保存されましたが、プレイリスト一覧を更新できませんでした。";
+    }
   }
 
   watch(
@@ -101,33 +159,27 @@ export const usePlaylistsStore = defineStore("playlists", () => {
 
   function create(name: string) {
     if (!available.value) return;
-    return run(
+    return save(
       "プレイリストを作成できませんでした。",
       (rootId) => createPlaylist(rootId, name),
-      (playlist) => {
-        playlists.value = [playlist, ...playlists.value];
-      },
+      upsertPlaylist,
     );
   }
 
   function rename(name: string) {
     const id = selectedId.value;
     if (!available.value || !id) return;
-    return run(
+    return save(
       "名前を保存できませんでした。",
       (rootId) => renamePlaylist(rootId, id, name),
-      (playlist) => {
-        playlists.value = playlists.value.map((current) =>
-          current.id === id ? playlist : current,
-        );
-      },
+      upsertPlaylist,
     );
   }
 
   function remove() {
     const id = selectedId.value;
     if (!available.value || !id) return;
-    return run(
+    return save(
       "プレイリストを削除できませんでした。",
       (rootId) => deletePlaylist(rootId, id),
       () => {
@@ -147,11 +199,12 @@ export const usePlaylistsStore = defineStore("playlists", () => {
     if (!available.value) return;
     const trackId = trackForRoot(track);
     if (!trackId) return;
-    return run(
+    return save(
       "曲を追加できませんでした。",
       (rootId) => addPlaylistEntry(rootId, id, trackId),
-      (entry) => {
+      (entry, scope) => {
         if (selectedId.value === id) entries.value = [...entries.value, entry];
+        return refreshListAfterEntryEdit(scope);
       },
     );
   }
@@ -159,12 +212,13 @@ export const usePlaylistsStore = defineStore("playlists", () => {
   function removeEntry(entryId: PlaylistEntryId) {
     const id = selectedId.value;
     if (!available.value || !id) return;
-    return run(
+    return save(
       "曲をプレイリストから削除できませんでした。",
       (rootId) => removePlaylistEntry(rootId, id, entryId),
-      () => {
+      (_, scope) => {
         if (selectedId.value === id)
           entries.value = entries.value.filter((entry) => entry.id !== entryId);
+        return refreshListAfterEntryEdit(scope);
       },
     );
   }
@@ -177,7 +231,7 @@ export const usePlaylistsStore = defineStore("playlists", () => {
     const to = from + offset;
     if (from < 0 || to < 0 || to >= order.length) return;
     [order[from], order[to]] = [order[to]!, order[from]!];
-    return run(
+    return save(
       "曲順を保存できませんでした。プレイリストを開き直してもう一度お試しください。",
       (rootId) =>
         reorderPlaylistEntries(
@@ -185,9 +239,10 @@ export const usePlaylistsStore = defineStore("playlists", () => {
           id,
           order.map((entry) => entry.id),
         ),
-      () => {
+      (_, scope) => {
         if (selectedId.value === id)
           entries.value = order.map((entry, position) => ({ ...entry, position }));
+        return refreshListAfterEntryEdit(scope);
       },
     );
   }
