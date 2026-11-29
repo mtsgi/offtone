@@ -20,6 +20,7 @@ import { trackActionsHistoryKey } from "../lib/view-history";
 import { usePlayerStore } from "../stores/player";
 import ArtworkImage from "./ArtworkImage.vue";
 import FavoriteToggle from "./FavoriteToggle.vue";
+import PlaylistTrackAction from "./PlaylistTrackAction.vue";
 
 defineProps<{ tracks: Track[] }>();
 const player = usePlayerStore();
@@ -213,6 +214,7 @@ onBeforeUnmount(closeMenu);
           {{ action.label }}
         </UButton>
         <FavoriteToggle :track="selected" />
+        <PlaylistTrackAction :track="selected" @added="closeMenu" />
       </template>
       <UButton block color="neutral" variant="soft" class="min-h-11" @click="closeMenu">
         閉じる

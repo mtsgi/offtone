@@ -634,6 +634,7 @@ export function createPlayer(audio: HTMLAudioElement = new Audio()) {
     refreshPosition: updatePosition,
     playAt,
     playAlbum: playTrackList,
+    playPlaylist: playTrackList,
     playTrackList,
     playId,
     toggle,
