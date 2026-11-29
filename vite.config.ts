@@ -46,6 +46,7 @@ export default defineConfig({
             "lucide:arrow-left",
             "lucide:disc-3",
             "lucide:ellipsis",
+            "lucide:heart",
             "lucide:user",
             "lucide:x",
           ],

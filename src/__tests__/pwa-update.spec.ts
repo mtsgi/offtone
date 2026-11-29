@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { createPinia, disposePinia } from "pinia";
+import { trackId } from "../lib/catalog";
+import type { Track } from "../lib/library";
+import * as historyDatabase from "../lib/play-history";
 import { createPwaUpdate } from "../lib/pwa-update";
+import { usePlayHistoryStore } from "../stores/play-history";
+import { usePlayerStore } from "../stores/player";
 
 function setup(beforeReload?: () => Promise<void>) {
   vi.useFakeTimers();
@@ -41,6 +47,7 @@ function setup(beforeReload?: () => Promise<void>) {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("PWA updates", () => {
@@ -115,6 +122,44 @@ describe("PWA updates", () => {
     expect(reload).toHaveBeenCalledOnce();
     updater.dispose();
   });
+
+  it.each([false, true])(
+    "waits for qualified history up to the same save deadline: %s",
+    async (stall) => {
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+      vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+      const pinia = createPinia();
+      const history = usePlayHistoryStore(pinia);
+      const player = usePlayerStore(pinia);
+      const rootId = "root-id";
+      vi.spyOn(historyDatabase, "beginPlayAttempt").mockResolvedValue({ rootId, sequence: 1 });
+      let finish!: (recorded: boolean) => void;
+      const record = vi
+        .spyOn(historyDatabase, "recordPlay")
+        .mockReturnValue(new Promise((resolve) => (finish = resolve)));
+      const { updater, callbacks, changeController, reload } = setup(player.flushPlayback);
+      const path = "a.mp3";
+      const qualify = history.beginAttempt(rootId, { id: trackId(rootId, path), path } as Track)!;
+      qualify();
+      callbacks.onNeedRefresh();
+      updater.requestUpdate(false);
+      changeController();
+
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(record).toHaveBeenCalledOnce();
+      expect(reload).not.toHaveBeenCalled();
+      if (stall) {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reload).toHaveBeenCalledOnce();
+      }
+      finish(true);
+      await history.flush();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reload).toHaveBeenCalledOnce();
+      updater.dispose();
+      disposePinia(pinia);
+    },
+  );
 
   it.each([false, true])(
     "reloads after the save deadline when the worker was already activated: %s",

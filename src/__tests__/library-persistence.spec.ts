@@ -14,6 +14,7 @@ import {
   reorderPlaylistEntries,
 } from "../lib/playlists";
 import {
+  beginPlayAttempt,
   clearPlayHistory,
   getPlayStats,
   listPlayHistory,
@@ -172,12 +173,26 @@ describe("プレイリスト", () => {
 describe("再生履歴と集計", () => {
   it("同じイベントを一度だけ記録し、日時・回数順で現在のルートを取得する", async () => {
     const event = { id: "event", trackId: song, playedAt: 300 };
-    const duplicates = await Promise.all([recordPlay(root, event), recordPlay(root, event)]);
+    const input = { ...event, attempt: await beginPlayAttempt(root) };
+    const duplicates = await Promise.all([recordPlay(root, input), recordPlay(root, input)]);
     expect(duplicates).toEqual([true, false]);
-    expect(await recordPlay(otherRoot, { ...event, trackId: otherSong })).toBe(false);
-    await recordPlay(root, { ...event, id: "late-arrival", playedAt: 200 });
-    await recordPlay(root, { id: "newer", trackId: nextSong, playedAt: 400 });
-    await recordPlay(otherRoot, { id: "other", trackId: otherSong, playedAt: 500 });
+    const other = await beginPlayAttempt(otherRoot);
+    expect(await recordPlay(otherRoot, { ...event, trackId: otherSong, attempt: other })).toBe(
+      false,
+    );
+    await recordPlay(root, {
+      ...event,
+      id: "late-arrival",
+      playedAt: 200,
+      attempt: await beginPlayAttempt(root),
+    });
+    await recordPlay(root, {
+      id: "newer",
+      trackId: nextSong,
+      playedAt: 400,
+      attempt: await beginPlayAttempt(root),
+    });
+    await recordPlay(otherRoot, { id: "other", trackId: otherSong, playedAt: 500, attempt: other });
 
     expect(await getPlayStats(root, song)).toEqual({
       trackId: song,
@@ -197,8 +212,8 @@ describe("再生履歴と集計", () => {
     ]);
     expect(await listPlayStats(root, "recent", 0)).toEqual([]);
     await expect(listPlayHistory(root, -1)).rejects.toBeInstanceOf(RangeError);
-    await expect(recordPlay(otherRoot, event)).rejects.toBeInstanceOf(TypeError);
-    await expect(recordPlay(root, { ...event, playedAt: NaN })).rejects.toBeInstanceOf(RangeError);
+    await expect(recordPlay(otherRoot, input)).rejects.toBeInstanceOf(TypeError);
+    await expect(recordPlay(root, { ...input, playedAt: NaN })).rejects.toBeInstanceOf(RangeError);
 
     await clearPlayHistory(root);
     expect(await listPlayHistory(root)).toEqual([]);
@@ -209,14 +224,15 @@ describe("再生履歴と集計", () => {
 
   it("書き込みやクリアに失敗すると履歴と集計をロールバックし、同じ ID で再試行できる", async () => {
     const event = { id: "event", trackId: song, playedAt: 10 };
+    const input = { ...event, attempt: await beginPlayAttempt(root) };
     const put = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
       throw new DOMException("Full", "QuotaExceededError");
     });
-    await expect(recordPlay(root, event)).rejects.toMatchObject({ kind: "quota" });
+    await expect(recordPlay(root, input)).rejects.toMatchObject({ kind: "quota" });
     put.mockRestore();
     expect(await listPlayHistory(root)).toEqual([]);
     expect(await getPlayStats(root, song)).toBeUndefined();
-    expect(await recordPlay(root, event)).toBe(true);
+    expect(await recordPlay(root, input)).toBe(true);
 
     const originalDelete = Reflect.get(
       IDBObjectStore.prototype,
@@ -243,7 +259,7 @@ it("キャッシュから消えた曲への参照を保持し、同じ Track ID 
   const playlist = await createPlaylist(root, "mix");
   const entry = await addPlaylistEntry(root, playlist.id, song);
   const event = { id: "event", trackId: song, playedAt: 10 };
-  await recordPlay(root, event);
+  await recordPlay(root, { ...event, attempt: await beginPlayAttempt(root) });
   await deleteTrack(song);
 
   expect(await getTrack(song)).toBeUndefined();

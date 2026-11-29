@@ -9,6 +9,7 @@ import {
   StorageError,
 } from "../lib/storage";
 import { trackId } from "../lib/catalog";
+import * as historyDatabase from "../lib/play-history";
 import type { SavedPlayback } from "../lib/playback-session";
 import { useLibraryStore } from "../stores/library";
 import { usePlayerStore } from "../stores/player";
@@ -377,6 +378,73 @@ describe("再生状態の永続化", () => {
       expect(savePlayback).toHaveBeenLastCalledWith(expect.objectContaining({ position: 4 })),
     );
     await player.flushPlayback();
+  });
+
+  it("履歴DBを待たずに再生し、flushPlaybackは最新位置で成立する記録も待つ", async () => {
+    const audio = mockAudio();
+    const rootId = "root-id";
+    const attempt = deferred<historyDatabase.PlayAttempt>();
+    vi.spyOn(historyDatabase, "beginPlayAttempt").mockReturnValue(attempt.promise);
+    const committed = deferred<boolean>();
+    const record = vi.spyOn(historyDatabase, "recordPlay").mockReturnValue(committed.promise);
+    const player = usePlayerStore();
+    const path = "a.mp3";
+    const id = trackId(rootId, path);
+    player.setTracks([{ ...playable(path), id }]);
+    await player.restorePlayback(rootId);
+    await player.playAt(0);
+    expect(player.playing).toBe(true);
+
+    audio.dispatchEvent(new Event("playing"));
+    audio.currentTime = 31;
+    const done = vi.fn();
+    const flushing = player.flushPlayback().then(done);
+    expect(record).not.toHaveBeenCalled();
+    const reservation = { rootId, sequence: 1 };
+    attempt.resolve(reservation);
+    await vi.waitFor(() =>
+      expect(record).toHaveBeenCalledExactlyOnceWith(
+        rootId,
+        expect.objectContaining({ trackId: id, attempt: reservation }),
+      ),
+    );
+    expect(done).not.toHaveBeenCalled();
+    committed.resolve(true);
+    await flushing;
+    expect(done).toHaveBeenCalledOnce();
+    expect(player).toMatchObject({ playing: true, currentTime: 31, error: "" });
+  });
+
+  it("キューの保存中に成立した履歴記録もflushPlaybackで待つ", async () => {
+    vi.useFakeTimers();
+    const audio = mockAudio();
+    const path = "a.mp3";
+    const rootId = "root-id";
+    vi.spyOn(historyDatabase, "beginPlayAttempt").mockResolvedValue({ rootId, sequence: 1 });
+    const committed = deferred<boolean>();
+    const record = vi.spyOn(historyDatabase, "recordPlay").mockReturnValue(committed.promise);
+    const player = usePlayerStore();
+    player.setTracks([{ ...playable(path), id: trackId(rootId, path) }]);
+    await player.restorePlayback(rootId);
+    await player.playAt(0);
+    audio.dispatchEvent(new Event("playing"));
+    await player.flushPlayback();
+
+    const snapshot = deferred<string>();
+    vi.mocked(savePlayback).mockReturnValueOnce(snapshot.promise);
+    player.setRepeat("all");
+    const done = vi.fn();
+    const flushing = player.flushPlayback().then(done);
+    expect(record).not.toHaveBeenCalled();
+    audio.currentTime = 31;
+    audio.dispatchEvent(new Event("timeupdate"));
+    snapshot.resolve("playback");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(record).toHaveBeenCalledOnce();
+    expect(done).not.toHaveBeenCalled();
+    committed.resolve(true);
+    await flushing;
+    expect(done).toHaveBeenCalledOnce();
   });
 });
 

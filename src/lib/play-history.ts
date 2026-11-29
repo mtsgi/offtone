@@ -1,10 +1,13 @@
 import { assertTrackInRoot, type RootId, type TrackId } from "./catalog";
 import {
   PLAY_HISTORY,
+  PLAY_HISTORY_ATTEMPT_INDEX,
+  PLAY_HISTORY_LIMIT,
   PLAY_STATS,
   SETTINGS,
   deleteByPrefix,
   indexPrefix,
+  playHistoryOrderKey,
   readIndex,
   readRequest,
   runTransaction,
@@ -12,15 +15,19 @@ import {
 
 export type PlayEventId = string;
 
+export interface PlayAttempt {
+  readonly rootId: RootId;
+  readonly sequence: number;
+}
+
 export interface PlayEventInput {
   id: PlayEventId;
   trackId: TrackId;
   playedAt: number;
-  /** The start of the attempt, for rejecting writes delayed past a clear. */
-  startedAt?: number;
+  attempt: PlayAttempt;
 }
 
-export interface PlayHistoryEntry extends PlayEventInput {
+export interface PlayHistoryEntry extends Omit<PlayEventInput, "attempt"> {
   rootId: RootId;
 }
 
@@ -33,17 +40,37 @@ export interface PlayStats {
 
 export type PlayStatsOrder = "recent" | "most-played";
 
-export const PLAY_HISTORY_LIMIT = 1000;
+export { PLAY_HISTORY_LIMIT };
 
-interface HistoryRetention {
-  clearedAt?: number;
-  evictedThrough?: [playedAt: number, id: PlayEventId];
+interface StoredPlayHistoryEntry extends PlayHistoryEntry {
+  attemptSequence: number;
+}
+
+interface HistoryOrder {
+  lastAttempt: number;
+  discardedThrough?: number;
 }
 
 const HISTORY_MUTATION_STORES = [PLAY_HISTORY, PLAY_STATS, SETTINGS];
 const HISTORY_ORDER = "byRootPlayedAt";
 const STATS_RECENT_ORDER = "byRootLastPlayedAt";
-const retentionKey = (rootId: RootId) => ["play-history-retention", rootId];
+
+async function readHistoryOrder(settings: IDBObjectStore, rootId: RootId): Promise<HistoryOrder> {
+  return (await readRequest(settings.get(playHistoryOrderKey(rootId)))) ?? { lastAttempt: 0 };
+}
+
+/** Reserve a root-scoped attempt before playback, independently of the wall clock. */
+export async function beginPlayAttempt(rootId: RootId): Promise<PlayAttempt> {
+  return runTransaction([SETTINGS], "readwrite", async (tx) => {
+    const settings = tx.objectStore(SETTINGS);
+    const order = await readHistoryOrder(settings, rootId);
+    const sequence = order.lastAttempt + 1;
+    await readRequest(
+      settings.put({ ...order, lastAttempt: sequence }, playHistoryOrderKey(rootId)),
+    );
+    return { rootId, sequence };
+  });
+}
 
 function validateLimit(limit?: number): void {
   if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) {
@@ -53,14 +80,15 @@ function validateLimit(limit?: number): void {
 
 export async function listPlayHistory(rootId: RootId, limit?: number): Promise<PlayHistoryEntry[]> {
   validateLimit(limit);
-  return runTransaction([PLAY_HISTORY], "readonly", (tx) =>
-    readIndex(
+  return runTransaction([PLAY_HISTORY], "readonly", async (tx) => {
+    const entries = await readIndex<StoredPlayHistoryEntry>(
       tx.objectStore(PLAY_HISTORY).index(HISTORY_ORDER),
       rootId,
       "prev",
       Math.min(limit ?? PLAY_HISTORY_LIMIT, PLAY_HISTORY_LIMIT),
-    ),
-  );
+    );
+    return entries.map(({ attemptSequence: _sequence, ...entry }) => entry);
+  });
 }
 
 export async function listPlayStats(
@@ -85,33 +113,40 @@ export async function getPlayStats(
   );
 }
 
-/** Reuse the event ID and timestamps for retries. Return false for duplicates and stale events. */
+/** Reuse the attempt, event ID and timestamp for retries. Return false for stale or duplicate events. */
 export async function recordPlay(rootId: RootId, input: PlayEventInput): Promise<boolean> {
-  const { id, trackId, playedAt, startedAt = playedAt } = input;
+  const { id, trackId, playedAt, attempt } = input;
   assertTrackInRoot(rootId, trackId);
   if (!id.trim()) throw new TypeError("Expected a playback event ID");
-  if (
-    !Number.isSafeInteger(playedAt) ||
-    !Number.isSafeInteger(startedAt) ||
-    startedAt < 0 ||
-    startedAt > playedAt
-  ) {
-    throw new RangeError("Expected ordered epoch timestamps in milliseconds");
+  if (!Number.isSafeInteger(playedAt) || playedAt < 0) {
+    throw new RangeError("Expected an epoch timestamp in milliseconds");
   }
+  const { sequence } = attempt;
+  if (attempt.rootId !== rootId || !Number.isSafeInteger(sequence) || sequence < 1)
+    throw new TypeError("Expected a playback attempt for the specified root");
+
   return runTransaction(HISTORY_MUTATION_STORES, "readwrite", async (tx) => {
     const settings = tx.objectStore(SETTINGS);
-    const key = retentionKey(rootId);
-    const retention: HistoryRetention = (await readRequest(settings.get(key))) ?? {};
-    if (retention.clearedAt !== undefined && startedAt <= retention.clearedAt) return false;
-    if (retention.evictedThrough && indexedDB.cmp([playedAt, id], retention.evictedThrough) <= 0)
-      return false;
+    const order = await readHistoryOrder(settings, rootId);
+    if (sequence <= (order.discardedThrough ?? 0)) return false;
+    if (sequence > order.lastAttempt) throw new TypeError("Expected a reserved playback attempt");
 
     const history = tx.objectStore(PLAY_HISTORY);
+    const index = history.index(PLAY_HISTORY_ATTEMPT_INDEX);
     if ((await readRequest(history.getKey(id))) !== undefined) return false;
+    if ((await readRequest(index.getKey([rootId, sequence]))) !== undefined) return false;
 
     const stats = tx.objectStore(PLAY_STATS);
     const previous: PlayStats | undefined = await readRequest(stats.get(trackId));
-    await readRequest(history.add({ id, trackId, playedAt, rootId } satisfies PlayHistoryEntry));
+    await readRequest(
+      history.add({
+        id,
+        trackId,
+        playedAt,
+        rootId,
+        attemptSequence: sequence,
+      } satisfies StoredPlayHistoryEntry),
+    );
     await readRequest(
       stats.put({
         trackId,
@@ -121,14 +156,16 @@ export async function recordPlay(rootId: RootId, input: PlayEventInput): Promise
       } satisfies PlayStats),
     );
 
-    const index = history.index(HISTORY_ORDER);
     const overflow = (await readRequest(index.count(indexPrefix(rootId)))) - PLAY_HISTORY_LIMIT;
     if (overflow > 0) {
-      const oldest: PlayHistoryEntry[] = await readIndex(index, rootId, "next", overflow);
+      const oldest = await readIndex<StoredPlayHistoryEntry>(index, rootId, "next", overflow);
       for (const entry of oldest) await readRequest(history.delete(entry.id));
       const last = oldest[oldest.length - 1]!;
       await readRequest(
-        settings.put({ ...retention, evictedThrough: [last.playedAt, last.id] }, key),
+        settings.put(
+          { ...order, discardedThrough: last.attemptSequence },
+          playHistoryOrderKey(rootId),
+        ),
       );
     }
     return true;
@@ -136,14 +173,13 @@ export async function recordPlay(rootId: RootId, input: PlayEventInput): Promise
 }
 
 export async function clearPlayHistory(rootId: RootId): Promise<void> {
-  const requestedAt = Date.now();
   await runTransaction(HISTORY_MUTATION_STORES, "readwrite", async (tx) => {
     const settings = tx.objectStore(SETTINGS);
-    const key = retentionKey(rootId);
-    const previous: HistoryRetention | undefined = await readRequest(settings.get(key));
+    const order = await readHistoryOrder(settings, rootId);
     await deleteByPrefix(tx.objectStore(PLAY_HISTORY), HISTORY_ORDER, rootId);
     await deleteByPrefix(tx.objectStore(PLAY_STATS), STATS_RECENT_ORDER, rootId);
-    const clearedAt = Math.max(requestedAt, previous?.clearedAt ?? 0);
-    await readRequest(settings.put({ clearedAt }, key));
+    await readRequest(
+      settings.put({ ...order, discardedThrough: order.lastAttempt }, playHistoryOrderKey(rootId)),
+    );
   });
 }

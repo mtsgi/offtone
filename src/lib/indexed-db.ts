@@ -1,5 +1,5 @@
 const DATABASE = "offtone";
-const VERSION = 3;
+const VERSION = 4;
 export const SETTINGS = "settings";
 export const ROOTS = "roots";
 export const TRACKS = "tracks";
@@ -8,6 +8,9 @@ export const PLAYLISTS = "playlists";
 export const PLAYLIST_ENTRIES = "playlistEntries";
 export const PLAY_HISTORY = "playHistory";
 export const PLAY_STATS = "playStats";
+export const PLAY_HISTORY_LIMIT = 1000;
+export const PLAY_HISTORY_ATTEMPT_INDEX = "byRootAttempt";
+export const playHistoryOrderKey = (rootId: string) => ["play-history-order", rootId];
 
 function addLibraryStores(db: IDBDatabase): void {
   const favorites = db.createObjectStore(FAVORITES, { keyPath: "trackId" });
@@ -25,6 +28,29 @@ function addLibraryStores(db: IDBDatabase): void {
   const stats = db.createObjectStore(PLAY_STATS, { keyPath: "trackId" });
   stats.createIndex("byRootLastPlayedAt", ["rootId", "lastPlayedAt"]);
   stats.createIndex("byRootPlayCount", ["rootId", "playCount", "lastPlayedAt"]);
+}
+
+function addHistoryAttemptOrder(tx: IDBTransaction): void {
+  const history = tx.objectStore(PLAY_HISTORY);
+  history.createIndex(PLAY_HISTORY_ATTEMPT_INDEX, ["rootId", "attemptSequence"], { unique: true });
+  const settings = tx.objectStore(SETTINGS);
+  const request = history.index("byRootPlayedAt").openCursor(null, "prev");
+  let rootId: string | undefined;
+  let sequence = 0;
+  request.onsuccess = () => {
+    const cursor = request.result;
+    if (!cursor) return;
+    const entry = cursor.value as { rootId: string };
+    if (entry.rootId !== rootId) {
+      rootId = entry.rootId;
+      sequence = PLAY_HISTORY_LIMIT;
+      settings.put({ lastAttempt: sequence }, playHistoryOrderKey(rootId));
+    }
+    // Retain the newest legacy events and give them the same relative order.
+    if (sequence > 0) cursor.update({ ...entry, attemptSequence: sequence-- });
+    else cursor.delete();
+    cursor.continue();
+  };
 }
 
 /** DB を消去せず、原因を UI に伝えられるようにする。 */
@@ -69,6 +95,7 @@ function openDatabase(): Promise<IDBDatabase> {
         tracks.createIndex("rootId", "rootId");
       }
       if (event.oldVersion < 3) addLibraryStores(db);
+      if (event.oldVersion < 4) addHistoryAttemptOrder(open.transaction!);
     };
     open.onblocked = () => {
       settled = true;

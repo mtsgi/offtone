@@ -1,5 +1,5 @@
 <script setup vapor lang="ts">
-import { computed, ref, shallowRef, watch } from "vue";
+import { computed, ref, shallowRef, useId, watch } from "vue";
 import {
   PLAY_HISTORY_LIMIT,
   listPlayStats,
@@ -21,6 +21,7 @@ const orders = [
 const library = useLibraryStore();
 const history = usePlayHistoryStore();
 const player = usePlayerStore();
+const playDescription = useId();
 const open = ref(false);
 const order = ref<PlayStatsOrder>("recent");
 const rows = shallowRef<PlayStats[]>([]);
@@ -33,6 +34,7 @@ const root = computed(() =>
 const revision = computed(() => root.value && history.revisions.get(root.value));
 const clearing = computed(() => !!root.value && history.clearing.has(root.value));
 const writeError = computed(() => library.rootId && history.errors.get(library.rootId));
+const clearError = computed(() => library.rootId && history.clearErrors.get(library.rootId));
 const tracksById = computed(() => new Map(player.tracks.map((track) => [track.id, track])));
 const statsById = computed(() => new Map(rows.value.map((stats) => [stats.trackId, stats])));
 const playable = computed(() =>
@@ -94,6 +96,7 @@ function clear() {
         再生回数は履歴の削除までの累計です。各一覧には上位 {{ LIST_LIMIT }} 曲を表示します。
       </p>
       <p v-if="writeError" role="alert" class="text-sm text-error">{{ writeError }}</p>
+      <p v-if="clearError" role="alert" class="text-sm text-error">{{ clearError }}</p>
       <p v-if="library.needsPermission" class="text-sm text-muted">
         再生履歴を表示するには、フォルダーへのアクセスを許可してください。
       </p>
@@ -131,10 +134,17 @@ function clear() {
             variant="outline"
             icon="i-lucide-play"
             class="min-h-11"
-            @click="player.playAlbum(playable)"
+            :aria-describedby="playDescription"
+            @click="player.playTrackList(playable)"
           >
             この一覧を再生
           </UButton>
+          <p :id="playDescription" class="text-sm text-muted">
+            現在のキューを置き換え、見つかった {{ playable.length }} 曲を一覧順で再生します。
+            <span v-if="player.shuffle">シャッフルを解除します。</span>
+            <span v-if="player.repeat === 'one'">1曲リピートを解除します。</span>
+            <span v-if="player.repeat === 'all'">全曲リピートを維持します。</span>
+          </p>
           <TrackList :tracks="playable">
             <template #track-detail="{ track }">
               {{ detail(statsById.get(track.id ?? "")) }}

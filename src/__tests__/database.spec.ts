@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { IDBDatabase, IDBFactory, IDBObjectStore } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { Blob } from "node:buffer";
 import {
   getTrack,
@@ -16,6 +16,7 @@ import type { MusicDirectory } from "../lib/library";
 import { trackId } from "../lib/catalog";
 import type { SavedPlayback } from "../lib/playback-session";
 import { parseSettings } from "../lib/settings";
+import { beginPlayAttempt, getPlayStats, listPlayHistory, recordPlay } from "../lib/play-history";
 
 const STORES_V3 = [
   "favorites",
@@ -33,10 +34,20 @@ function open(version: number): Promise<IDBDatabase> {
     const request = indexedDB.open("offtone", version);
     request.onupgradeneeded = () => {
       request.result.createObjectStore("settings");
-      if (version === 2) {
+      if (version >= 2) {
         request.result.createObjectStore("roots", { keyPath: "id" });
         const tracks = request.result.createObjectStore("tracks", { keyPath: "id" });
         tracks.createIndex("rootId", "rootId");
+      }
+      if (version === 3) {
+        request.result.createObjectStore("favorites", { keyPath: "trackId" });
+        request.result.createObjectStore("playlists", { keyPath: "id" });
+        request.result.createObjectStore("playlistEntries", { keyPath: "id" });
+        const history = request.result.createObjectStore("playHistory", { keyPath: "id" });
+        history.createIndex("byRootPlayedAt", ["rootId", "playedAt"]);
+        const stats = request.result.createObjectStore("playStats", { keyPath: "trackId" });
+        stats.createIndex("byRootLastPlayedAt", ["rootId", "lastPlayedAt"]);
+        stats.createIndex("byRootPlayCount", ["rootId", "playCount", "lastPlayedAt"]);
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -51,6 +62,7 @@ function folder(identity: string): MusicDirectory {
 
 beforeEach(() => {
   vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("IDBKeyRange", IDBKeyRange);
   Object.defineProperty(Object.prototype, "isSameEntry", {
     configurable: true,
     value(this: { identity?: string }, other: { identity?: string }) {
@@ -64,7 +76,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("IndexedDB v3", () => {
+describe("IndexedDB v4", () => {
   it("新規 DB にフォルダー・設定・タグ・ルート別の再生状態を保存する", async () => {
     const dir = folder("a");
     const rootId = await saveDirectory(dir);
@@ -102,7 +114,7 @@ describe("IndexedDB v3", () => {
     expect(await loadDirectory()).toEqual(dir);
     expect(await loadSettings()).toEqual(settings);
     expect(await getTrack(id)).toEqual(record);
-    const db = await open(3);
+    const db = await open(4);
     expect([...db.objectStoreNames]).toEqual(STORES_V3);
     db.close();
   });
@@ -138,7 +150,7 @@ describe("IndexedDB v3", () => {
     expect(await loadDirectory()).toEqual(folder("legacy"));
     const id = await saveDirectory(folder("legacy"));
     expect(await saveDirectory(folder("legacy"))).toBe(id);
-    const upgraded = await open(3);
+    const upgraded = await open(4);
     expect([...upgraded.objectStoreNames]).toEqual(STORES_V3);
     const request = upgraded.transaction("settings").objectStore("settings").get("another-setting");
     await new Promise<void>((resolve) => {
@@ -198,8 +210,42 @@ describe("IndexedDB v3", () => {
     expect(preserved).toMatchObject(track);
     expect(preserved?.artwork?.type).toBe("image/png");
     expect(await preserved?.artwork?.text()).toBe("thumbnail");
-    const upgraded = await open(3);
+    const upgraded = await open(4);
     expect([...upgraded.objectStoreNames]).toEqual(STORES_V3);
+    upgraded.close();
+  });
+
+  it("v3 の履歴・集計とほかのライブラリデータを保持し、時刻に依存せず記録する", async () => {
+    const rootId = "legacy";
+    const track = trackId(rootId, "song.mp3");
+    const first = { id: "first", rootId, trackId: track, playedAt: 100 };
+    const second = { ...first, id: "second", playedAt: 200 };
+    const db = await open(3);
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(["settings", "favorites", "playHistory", "playStats"], "readwrite");
+      tx.objectStore("settings").put({ clearedAt: 50, evictedThrough: [50, "evicted"] }, [
+        "play-history-retention",
+        rootId,
+      ]);
+      tx.objectStore("favorites").put({ trackId: track, rootId, addedAt: 5 });
+      tx.objectStore("playHistory").put(first);
+      tx.objectStore("playHistory").put(second);
+      tx.objectStore("playStats").put({ trackId: track, rootId, playCount: 8, lastPlayedAt: 200 });
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+
+    expect(await listPlayHistory(rootId)).toEqual([second, first]);
+    const attempt = await beginPlayAttempt(rootId);
+    expect(await recordPlay(rootId, { id: "third", trackId: track, playedAt: 10, attempt })).toBe(
+      true,
+    );
+    expect(await getPlayStats(rootId, track)).toMatchObject({ playCount: 9, lastPlayedAt: 200 });
+    const upgraded = await open(4);
+    const favorites = upgraded.transaction("favorites").objectStore("favorites").get(track);
+    await new Promise<void>((resolve) => (favorites.onsuccess = () => resolve()));
+    expect(favorites.result).toEqual({ trackId: track, rootId, addedAt: 5 });
     upgraded.close();
   });
 

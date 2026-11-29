@@ -52,6 +52,7 @@ export const usePlayerStore = defineStore("player", () => {
   async function flushPlayback(): Promise<void> {
     player.refreshPosition();
     await saveNow();
+    await history.flush();
   }
   const onPageHide = () => void flushPlayback();
   window.addEventListener("pagehide", onPageHide);
@@ -178,6 +179,8 @@ export const usePlayerStore = defineStore("player", () => {
     updateTrackMetadata,
     playAt: player.playAt,
     playAlbum: player.playAlbum,
+    playPlaylist: player.playPlaylist,
+    playTrackList: player.playTrackList,
     toggle: player.toggle,
     previous: player.previous,
     next: player.next,
