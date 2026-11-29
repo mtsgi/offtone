@@ -1,3 +1,4 @@
+import { navigate, tab } from "./navigation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createApp, nextTick, vaporInteropPlugin } from "vue";
 import { IDBFactory } from "fake-indexeddb";
@@ -32,6 +33,9 @@ function button(label: string, within: ParentNode = root) {
   if (!found) throw new Error(`Missing button: ${label}`);
   return found;
 }
+function miniPlayerButton() {
+  return root.querySelector<HTMLButtonElement>(".mini-player-track")!;
+}
 async function tick() {
   await nextTick();
   await Promise.resolve();
@@ -45,7 +49,12 @@ beforeEach(() => {
   Object.defineProperty(systemScheme, "matches", { get: () => systemDark });
   vi.stubGlobal("matchMedia", () => systemScheme);
   vi.stubGlobal("indexedDB", new IDBFactory());
-  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (
+    this: HTMLMediaElement,
+  ) {
+    Object.defineProperty(this, "paused", { configurable: true, value: true });
+    this.dispatchEvent(new Event("pause"));
+  });
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
     this: HTMLMediaElement,
@@ -136,7 +145,7 @@ describe("Now Playing", () => {
     expect(html.classList.contains("dark")).toBe(false);
     changeSystem(true);
     expect(html.classList.contains("dark")).toBe(false);
-    button("再生中の画面を開く").click();
+    miniPlayerButton().click();
     await tick();
     const dialog = root.querySelector("dialog")!;
     const dialogEntry = history.state;
@@ -184,10 +193,11 @@ describe("Now Playing", () => {
     const queue = player.queue;
     const order = player.order;
     const current = player.current;
+    await navigate(root, "ライブラリ");
     const libraryMain = root.querySelector("main")!;
     const miniPlayer = root.querySelector("footer")!;
     const search = root.querySelector<HTMLInputElement>("#library-search")!;
-    root.querySelector<HTMLButtonElement>("#library-tab-albums")!.click();
+    tab(root, "アルバム").focus();
     await tick();
     root.querySelector<HTMLButtonElement>("[data-library-group]")!.click();
     await tick();
@@ -195,7 +205,7 @@ describe("Now Playing", () => {
     button("設定を開く").click();
     await tick();
     expect(root.querySelector("main")).toBe(libraryMain);
-    expect(libraryMain.style.display).toBe("none");
+    expect(libraryMain.closest("[hidden]")).not.toBeNull();
     expect(root.querySelector("footer")).toBe(miniPlayer);
     expect(document.activeElement?.id).toBe("settings-title");
     expect(root.querySelector<HTMLInputElement>('input[value="metadata"]')!.checked).toBe(true);
@@ -217,19 +227,19 @@ describe("Now Playing", () => {
     expect(analyze).not.toHaveBeenCalled();
     expect(scan).not.toHaveBeenCalled();
     expect(file).not.toHaveBeenCalled();
-    button("再生中の画面を開く").focus();
-    button("再生中の画面を開く").click();
+    miniPlayerButton().focus();
+    miniPlayerButton().click();
     await tick();
     expect(root.querySelector("dialog")!.open).toBe(true);
     history.back(); // Android Back dismisses only Now Playing
     await vi.waitFor(() => expect(root.querySelector("dialog")!.open).toBe(false));
     expect(root.querySelector("#settings-title")).not.toBeNull();
-    expect(document.activeElement).toBe(button("再生中の画面を開く"));
+    expect(document.activeElement).toBe(miniPlayerButton());
     history.back(); // next Back returns to the existing library
     await vi.waitFor(() => expect(root.querySelector("#settings-title")).toBeNull());
     await tick();
     expect(document.activeElement).toBe(button("設定を開く"));
-    expect(libraryMain.style.display).toBe("");
+    expect(libraryMain.closest("[hidden]")).toBeNull();
     expect(root.querySelector("#library-search")).toBe(search);
     expect(root.textContent).not.toContain("一覧に戻る"); // obsolete metadata album key
     expect(root.textContent).toContain("Various Artists");
@@ -253,8 +263,8 @@ describe("Now Playing", () => {
     vi.stubGlobal("indexedDB", new IDBFactory());
     retry.click();
     await vi.waitFor(() => expect(settings.status).toBe("設定を保存しました。"));
-    const back = [...root.querySelectorAll("button")].find((button) =>
-      button.textContent?.includes("ライブラリに戻る"),
+    const back = [...root.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "戻る",
     )!;
     back.click();
     await vi.waitFor(() => expect(history.state.__offtoneView).toBeUndefined());
@@ -264,6 +274,7 @@ describe("Now Playing", () => {
   });
   it("labels the folder count as the total when the track list is filtered", async () => {
     const library = useLibraryStore();
+    await navigate(root, "ライブラリ");
     library.folderName = "Music";
     player.setTracks([track("first.mp3"), track("second.mp3")]);
     await tick();
@@ -277,6 +288,7 @@ describe("Now Playing", () => {
   });
   it("announces analysis lifecycle without announcing each progress update", async () => {
     const library = useLibraryStore();
+    await navigate(root, "ライブラリ");
     const status = root.querySelector('[role="status"][aria-label="タグ解析の状態"]')!;
     expect(status.textContent?.trim()).toBe("");
     library.analysis = { active: true, done: 0, total: 3 };
@@ -303,7 +315,9 @@ describe("Now Playing", () => {
     observer.disconnect();
   });
   it("restores scrolling when the app is unmounted while the dialog is open", async () => {
-    button("再生中の画面を開く").click();
+    player.setTracks([track("first.mp3")]);
+    await player.playAt(0);
+    miniPlayerButton().click();
     await tick();
     expect(document.body.style.overflow).toBe("hidden");
     app.unmount();
@@ -312,18 +326,18 @@ describe("Now Playing", () => {
   });
 
   it("exposes the current title and playback position without announcing every time update", async () => {
+    expect(root.querySelector("footer")).toBeNull();
+    player.setTracks([track("first.mp3"), track("second.mp3")]);
+    await player.playAt(0);
     const footer = root.querySelector("footer")!;
     const title = footer.querySelector('[aria-live="polite"]')!;
     const progress = footer.querySelector('[role="progressbar"]')!;
-    const opener = button("再生中の画面を開く");
-    expect(title.textContent).toContain("曲が選択されていません");
-    expect(opener.getAttribute("aria-describedby")).toBe("mini-player-title");
+    const opener = miniPlayerButton();
+    expect(title.textContent).toContain("first");
+    expect(opener.textContent).toContain("再生中の画面を開く");
     expect(progress.getAttribute("aria-valuetext")).toBe("再生時間は不明です");
     expect(progress.hasAttribute("aria-valuenow")).toBe(false);
     expect(progress.closest("[aria-live]")).toBeNull();
-
-    player.setTracks([track("first.mp3"), track("second.mp3")]);
-    await player.playAt(0);
     Object.defineProperty(audio!, "duration", { configurable: true, value: 100 });
     audio!.currentTime = 25;
     audio!.dispatchEvent(new Event("timeupdate"));
@@ -336,24 +350,23 @@ describe("Now Playing", () => {
     player.updateTrackMetadata(player.current!, { title: "Tagged", artist: "Artist" });
     await tick();
     expect(title.textContent).toContain("Tagged");
-    expect(opener.getAttribute("aria-describedby")).toBe("mini-player-title mini-player-artist");
+    expect(opener.textContent).toContain("Artist");
     await player.playAt(1);
     await tick();
     expect(title.textContent).toContain("second");
   });
 
-  it("keeps the queue accessible before a track is selected", async () => {
-    player.setTracks([track("first.mp3"), track("second.mp3")]);
+  it("hides transport until selection, keeps it paused and hides it after queue removal", async () => {
+    player.setTracks([track("first.mp3")]);
     await tick();
-    expect(player.current).toBeUndefined();
-    button("再生中の画面を開く").click();
+    expect(root.querySelector("footer")).toBeNull();
+    await player.playAt(0);
+    await player.toggle();
     await tick();
-    expect(root.querySelector("dialog")!.open).toBe(true);
-    root.querySelector<HTMLElement>("dialog summary")!.click();
-    expect(root.querySelector<HTMLDetailsElement>("dialog details")!.open).toBe(true);
-    button("second.mp3 を上へ").click();
-    expect(player.queue.map((entry) => entry.track.name)).toEqual(["second.mp3", "first.mp3"]);
-    expect(player.current).toBeUndefined();
+    expect(root.querySelector("footer")).not.toBeNull();
+    player.removeFromQueue(player.currentId!);
+    await tick();
+    expect(root.querySelector("footer")).toBeNull();
   });
 
   it("opens and closes with focus restoration without replacing playback or queue", async () => {
@@ -365,7 +378,7 @@ describe("Now Playing", () => {
     const queue = player.queue;
     const id = player.currentId;
     const source = audio!.src;
-    const opener = button("再生中の画面を開く");
+    const opener = miniPlayerButton();
     opener.focus();
     opener.click();
     await tick();
@@ -391,8 +404,8 @@ describe("Now Playing", () => {
     player.setTracks([tagged]);
     await player.playAt(0);
     await tick();
-    const albumTab = root.querySelector<HTMLButtonElement>('[role="tab"]:nth-child(2)')!;
-    albumTab.click();
+    await navigate(root, "ライブラリ");
+    tab(root, "アルバム").focus();
     await tick();
     const albumButton = [...root.querySelectorAll<HTMLButtonElement>("[data-library-group]")][0]!;
     albumButton.click();
@@ -400,7 +413,7 @@ describe("Now Playing", () => {
     expect(root.textContent).toContain("一覧に戻る");
     const source = audio.src;
     const queue = player.queue;
-    button("再生中の画面を開く").click();
+    miniPlayerButton().click();
     await tick();
     root.querySelector("dialog")!.dispatchEvent(new Event("cancel", { cancelable: true }));
     await tick();
@@ -412,12 +425,14 @@ describe("Now Playing", () => {
   it("keeps play separate and reflects metadata, artwork, tracks and controls", async () => {
     player.setTracks([track("first.mp3"), track("second.mp3")]);
     await tick();
+    await player.playAt(0);
+    await player.toggle();
     await vi.waitFor(() => expect(button("再生").disabled).toBe(false));
     button("再生").click();
     await vi.waitFor(() => expect(player.playing).toBe(true));
     expect(root.querySelector("dialog")!.open).toBe(false);
     expect(root.textContent).toContain("first");
-    button("再生中の画面を開く").click();
+    miniPlayerButton().click();
     await tick();
     player.updateTrackMetadata(
       player.current!,
@@ -452,7 +467,8 @@ describe("Now Playing", () => {
 describe("track menu and browser history", () => {
   it("announces a queue edit and closes the menu before backing out of its folder", async () => {
     player.setTracks([track("Disc/first.mp3"), track("second.mp3")]);
-    root.querySelector<HTMLButtonElement>("#library-tab-folders")!.click();
+    await navigate(root, "ライブラリ");
+    tab(root, "フォルダー").focus();
     await tick();
     root.querySelector<HTMLButtonElement>('[data-folder-path="Disc"]')!.click();
     await tick();
@@ -523,12 +539,14 @@ describe("temporary history entry", () => {
     expect(setOpen.mock.calls).toEqual([[true], [false]]);
     state = temporary;
     listeners.get("popstate")!(new Event("popstate"));
-    expect(state).toEqual({ existing: 1 });
+    expect(back).toHaveBeenCalledTimes(2);
+    state = { existing: 1 };
+    listeners.get("popstate")!(new Event("popstate"));
     controller.open();
     state = { existing: 1 };
     listeners.get("popstate")!(new Event("popstate"));
     controller.close();
-    expect(back).toHaveBeenCalledTimes(1);
+    expect(back).toHaveBeenCalledTimes(2);
     controller.dispose();
   });
 });

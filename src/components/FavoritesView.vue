@@ -1,18 +1,19 @@
 <script setup vapor lang="ts">
+import UInput from "@nuxt/ui/components/Input.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { matchesTrack } from "../lib/music-catalog";
 import { useFavoritesStore } from "../stores/favorites";
 import { useLibraryStore } from "../stores/library";
-import { usePlayerStore } from "../stores/player";
+import ListPlayback from "./ListPlayback.vue";
 import TrackList from "./TrackList.vue";
 
-const props = defineProps<{ query: string }>();
+const query = ref("");
 const favorites = useFavoritesStore();
 const library = useLibraryStore();
-const player = usePlayerStore();
+
 const results = computed(() =>
-  favorites.tracks.filter((track) => matchesTrack(track, props.query)),
+  favorites.tracks.filter((track) => matchesTrack(track, query.value)),
 );
 </script>
 
@@ -34,28 +35,28 @@ const results = computed(() =>
       >
     </template>
     <template v-else-if="favorites.loaded">
-      <div v-if="favorites.tracks.length" class="space-y-1">
-        <UButton
-          icon="i-lucide-play"
-          class="min-h-11"
-          aria-describedby="play-favorites-description"
-          @click="favorites.playAll"
-          >お気に入りをすべて再生</UButton
-        >
-        <p id="play-favorites-description" class="text-sm text-muted">
-          現在のキューを置き換え、見つかったお気に入り全
-          {{ favorites.tracks.length }} 曲を登録の新しい順に再生します。
-          <span v-if="player.shuffle">シャッフルを解除します。</span>
-          <span v-if="player.repeat === 'one'">1曲リピートを解除します。</span>
-          <span v-if="player.repeat === 'all'">全曲リピートを維持します。</span>
-        </p>
-      </div>
+      <template v-if="favorites.tracks.length">
+        <UInput
+          id="favorite-search"
+          v-model="query"
+          type="search"
+          icon="i-lucide-search"
+          aria-label="お気に入りを検索"
+          placeholder="お気に入りを検索"
+          class="w-full"
+          :ui="{ base: 'min-h-11' }"
+        />
+        <ListPlayback
+          :order="`お気に入り全 ${favorites.tracks.length} 曲を登録の新しい順`"
+          @play="favorites.playAll"
+        />
+      </template>
       <p v-if="favorites.missingCount" class="text-sm text-muted" role="status">
         見つからないお気に入りが
         {{ favorites.missingCount }} 曲あります。フォルダーを更新して曲が見つかると再表示されます。
       </p>
       <p v-else-if="!favorites.tracks.length" class="py-6 text-sm text-muted">
-        お気に入りはまだありません。曲の操作メニューや再生中の画面から登録できます。
+        お気に入りはまだありません。
       </p>
       <p v-if="favorites.tracks.length && !results.length" class="py-6 text-sm text-muted">
         検索に一致するお気に入りがありません。

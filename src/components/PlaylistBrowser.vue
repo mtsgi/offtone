@@ -3,10 +3,14 @@ import UButton from "@nuxt/ui/components/Button.vue";
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from "vue";
 import { trackArtist, trackTitle } from "../lib/music-catalog";
 import type { PlaylistEntryId } from "../lib/playlists";
+import { useLibraryStore } from "../stores/library";
 import { usePlaylistsStore } from "../stores/playlists";
+import ListPlayback from "./ListPlayback.vue";
 import PlaylistNameForm from "./PlaylistNameForm.vue";
 
+const emit = defineEmits<{ open: [id: string]; back: [] }>();
 const store = usePlaylistsStore();
+const library = useLibraryStore();
 const editing = ref<"create" | "rename" | "delete">();
 const notice = ref("");
 const heading = useTemplateRef("heading");
@@ -86,27 +90,32 @@ function missingPath(trackId: string): string {
       icon="i-lucide-arrow-left"
       class="min-h-11"
       :disabled="store.pending"
-      @click="store.close"
+      @click="emit('back')"
     >
-      プレイリスト一覧に戻る
+      一覧に戻る
     </UButton>
-    <h3 :id="id" ref="heading" tabindex="-1" class="text-lg font-semibold wrap-anywhere">
-      {{ store.selected?.name ?? "プレイリスト" }}
-    </h3>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="min-w-0">
+        <h2 :id="id" ref="heading" tabindex="-1" class="text-2xl font-semibold wrap-anywhere">
+          {{ store.selected?.name ?? "プレイリスト" }}
+        </h2>
+        <p v-if="store.selected" class="text-sm text-muted">{{ store.items.length }} 曲</p>
+      </div>
+      <UButton
+        v-if="!store.selected && !editing && library.rootId"
+        icon="i-lucide-plus"
+        class="min-h-11"
+        :disabled="disabled"
+        @click="editing = 'create'"
+        >作成</UButton
+      >
+    </div>
     <p v-if="store.error" class="text-sm text-error" role="alert">{{ store.error }}</p>
     <p v-if="store.pending" class="text-sm text-muted" role="status">処理中…</p>
 
     <template v-if="store.selected">
       <div class="flex flex-wrap items-center gap-2">
-        <UButton
-          icon="i-lucide-play"
-          class="min-h-11"
-          :disabled="disabled || !store.items.length"
-          :aria-describedby="`${id}-play`"
-          @click="play"
-        >
-          プレイリストを再生
-        </UButton>
+        <ListPlayback order="保存順" :disabled="disabled || !store.items.length" @play="play" />
         <template v-if="!editing">
           <UButton
             color="neutral"
@@ -124,13 +133,10 @@ function missingPath(trackId: string): string {
             :disabled="disabled"
             @click="confirmDelete"
           >
-            プレイリストを削除
+            削除
           </UButton>
         </template>
       </div>
-      <p :id="`${id}-play`" class="text-sm text-muted">
-        保存順でキューを置き換えます。シャッフルと1曲リピートは解除し、全曲リピートは維持します。
-      </p>
       <p role="status" class="text-sm text-muted" :class="{ 'sr-only': !notice }">{{ notice }}</p>
 
       <PlaylistNameForm
@@ -160,9 +166,7 @@ function missingPath(trackId: string): string {
         </div>
       </div>
 
-      <p v-if="!store.items.length" class="py-2 text-sm text-muted">
-        曲が入っていません。曲一覧の操作メニューから追加できます。
-      </p>
+      <p v-if="!store.items.length" class="py-2 text-sm text-muted">曲が入っていません。</p>
       <ol v-else class="divide-y divide-default" aria-label="プレイリストの曲">
         <li
           v-for="(item, index) in store.items"
@@ -219,9 +223,6 @@ function missingPath(trackId: string): string {
         @save="saveName"
         @cancel="dismissEditor"
       />
-      <UButton v-else class="min-h-11" :disabled="disabled" @click="editing = 'create'">
-        新しいプレイリスト
-      </UButton>
       <UButton
         v-if="store.error && !editing"
         color="neutral"
@@ -243,16 +244,23 @@ function missingPath(trackId: string): string {
             color="neutral"
             variant="ghost"
             trailing-icon="i-lucide-chevron-right"
-            class="min-h-12 justify-between text-left wrap-anywhere"
+            icon="i-lucide-list-music"
+            class="min-h-14 gap-3 text-left wrap-anywhere"
+            :ui="{ trailingIcon: 'ms-auto', leadingIcon: 'text-muted' }"
             :disabled="store.pending"
-            @click="store.open(playlist.id)"
+            :data-playlist="playlist.id"
+            @click="emit('open', playlist.id)"
           >
             {{ playlist.name }}
           </UButton>
         </li>
       </ul>
       <p v-else-if="!store.pending && !store.error" class="py-2 text-sm text-muted">
-        プレイリストがありません。
+        {{
+          library.rootId
+            ? "プレイリストがありません。"
+            : "プレイリストを使うには音楽フォルダーを選択してください。"
+        }}
       </p>
     </template>
   </section>

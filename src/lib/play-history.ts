@@ -95,12 +95,37 @@ export async function listPlayStats(
   rootId: RootId,
   order: PlayStatsOrder = "recent",
   limit?: number,
+  after?: PlayStats,
 ): Promise<PlayStats[]> {
   validateLimit(limit);
   const index = order === "recent" ? STATS_RECENT_ORDER : "byRootPlayCount";
-  return runTransaction([PLAY_STATS], "readonly", (tx) =>
-    readIndex(tx.objectStore(PLAY_STATS).index(index), rootId, "prev", limit),
-  );
+  return runTransaction([PLAY_STATS], "readonly", (tx) => {
+    const sorted = tx.objectStore(PLAY_STATS).index(index);
+    if (!after || limit === 0) return readIndex<PlayStats>(sorted, rootId, "prev", limit);
+    assertTrackInRoot(rootId, after.trackId);
+    const key =
+      order === "recent"
+        ? [rootId, after.lastPlayedAt]
+        : [rootId, after.playCount, after.lastPlayedAt];
+    const range = IDBKeyRange.bound([rootId], key);
+    return new Promise<PlayStats[]>((resolve, reject) => {
+      const rows: PlayStats[] = [];
+      const request = sorted.openCursor(range, "prev");
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return resolve(rows);
+        if (indexedDB.cmp(cursor.key, key) === 0) {
+          const tie = indexedDB.cmp(cursor.primaryKey, after.trackId);
+          if (tie > 0) return cursor.continuePrimaryKey(key, after.trackId);
+          if (tie === 0) return cursor.continue();
+        }
+        rows.push(cursor.value);
+        if (rows.length === limit) resolve(rows);
+        else cursor.continue();
+      };
+    });
+  });
 }
 
 export async function getPlayStats(

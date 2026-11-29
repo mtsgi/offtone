@@ -1,135 +1,139 @@
 import type { InjectionKey, Ref } from "vue";
-import { parentFolderPath } from "./library";
 
-// The router uses memory history. One listener handles Android Back through
-// overlays, settings and the folder hierarchy in order.
-const marker = "__offtoneView";
-const legacyMarker = "__offtoneNowPlaying";
+export type HomeDetail = "favorites" | "recent" | "most-played" | "recent-albums";
+export type MainScreen = "home" | "library" | "playlists";
+export type LibraryTab = "tracks" | "albums" | "artists" | "folders";
+export type LibraryPage = { screen: "library"; tab: LibraryTab; group?: string; folder?: string };
+export type Page =
+  | { screen: "home"; detail?: HomeDetail }
+  | LibraryPage
+  | { screen: "playlists"; id?: string };
 export interface AppView {
+  page: Page;
   settings: boolean;
   nowPlaying: boolean;
-  folder: string;
-  trackActions?: true;
+  trackActions: boolean;
 }
 export const trackActionsHistoryKey: InjectionKey<{
   open: Readonly<Ref<boolean>>;
   show: () => boolean;
   close: () => void;
 }> = Symbol("trackActionsHistory");
-const libraryView: AppView = { settings: false, nowPlaying: false, folder: "" };
-const folderDepth = (path: string) => (path ? path.split("/").length : 0);
-const isAncestor = (parent: string, path: string) =>
-  parent !== path && (!parent || path.startsWith(`${parent}/`));
+
+const marker = "__offtoneView";
+const legacyMarker = "__offtoneNowPlaying";
+const base = (page: Page): AppView => ({
+  page,
+  settings: false,
+  nowPlaying: false,
+  trackActions: false,
+});
+export const homeView = base({ screen: "home" });
+
+// Browser entries represent ancestors, never the sequence of main tabs visited.
+function ancestors(view: AppView): AppView[] {
+  const { page } = view;
+  const path = [homeView];
+  if (page.screen === "library") {
+    path.push(base({ screen: "library", tab: page.tab }));
+    if (page.group) path.push(base(page));
+    if (page.folder) {
+      let folder = "";
+      for (const name of page.folder.split("/")) {
+        folder = folder ? `${folder}/${name}` : name;
+        path.push(base({ ...page, folder }));
+      }
+    }
+  } else if (page.screen === "playlists") {
+    path.push(base({ screen: "playlists" }));
+    if (page.id) path.push(base(page));
+  } else if (page.detail) path.push(base(page));
+  if (view.settings) path.push({ ...base(page), settings: true });
+  if (view.nowPlaying || view.trackActions) path.push(view);
+  return path;
+}
 
 export function createViewHistory(browser: Window, setView: (view: AppView) => void) {
   const token = `${Date.now()}-${Math.random()}`;
-  const entries = new Map<number, AppView>();
-  let nextId = 0;
-  let activeId = 0;
-  let view = libraryView;
-  let closing = false;
-  let folderLimit: string | undefined;
-  const state = (): Record<string, unknown> =>
-    browser.history.state && typeof browser.history.state === "object" ? browser.history.state : {};
+  let path = [homeView];
+  let depth = 0;
+  let pending = false;
+  let view = homeView;
+  const state = (): Record<string, unknown> => browser.history.state ?? {};
   function clearMarker() {
     const { [marker]: _marker, [legacyMarker]: _legacy, ...rest } = state();
     browser.history.replaceState(rest, "");
   }
   function update(next: AppView) {
-    if (
-      view.settings === next.settings &&
-      view.nowPlaying === next.nowPlaying &&
-      view.folder === next.folder &&
-      view.trackActions === next.trackActions
-    )
-      return;
-    view = { ...next };
-    setView({ ...view });
+    view = next;
+    setView(next);
   }
-  // Reloads and forward navigation must not revive abandoned temporary screens.
-  if (state()[marker] || state()[legacyMarker]) clearMarker();
+  // The URL stays at the PWA entry point. Only the depth is stored in the
+  // browser, so replacing a tab (or invalidating a root) also changes its parents.
+  function reconcile() {
+    if (pending) return;
+    const target = path.length - 1;
+    if (target < depth) {
+      pending = true;
+      if (depth - target === 1) browser.history.back();
+      else browser.history.go(target - depth);
+    }
+    while (depth < target) {
+      browser.history.pushState({ ...state(), [marker]: { token, depth: ++depth } }, "");
+    }
+  }
+  function navigate(next: AppView) {
+    path = ancestors(next);
+    update(next);
+    reconcile();
+  }
   function onPop() {
-    const entry = state()[marker] as { token?: string; id?: number } | undefined;
-    const id = entry?.token === token && typeof entry.id === "number" ? entry.id : 0;
-    const next = entries.get(id);
-    activeId = next ? id : 0;
-    for (const key of entries.keys()) if (key > activeId) entries.delete(key);
-    if (!next && (state()[marker] || state()[legacyMarker])) clearMarker();
-    closing = false;
-    settleFolder(next ?? libraryView);
-  }
-  function push(next: AppView) {
-    if (closing) return false;
-    const id = ++nextId;
-    browser.history.pushState({ ...state(), [marker]: { token, id } }, "");
-    entries.set(id, { ...next });
-    activeId = id;
-    update(next);
-    return true;
-  }
-  function back(next: AppView, steps = 1) {
-    if (closing) return;
-    update(next);
-    if (activeId) {
-      closing = true;
-      if (steps === 1) browser.history.back();
-      else browser.history.go(-steps);
+    const entry = state()[marker] as { token?: string; depth?: number } | undefined;
+    depth = entry?.token === token && typeof entry.depth === "number" ? entry.depth : 0;
+    if (!depth && (entry || state()[legacyMarker])) clearMarker();
+    if (pending || depth >= path.length) {
+      // Finish an explicit Back, or skip a discarded forward entry.
+      pending = false;
+      reconcile();
+    } else {
+      path = path.slice(0, depth + 1);
+      update(path[depth]!);
     }
   }
-  function settleFolder(next: AppView) {
-    if (folderLimit === undefined || !isAncestor(folderLimit, next.folder)) {
-      folderLimit = undefined;
-      update(next);
-      return;
-    }
-    const adjusted = { ...next, folder: folderLimit };
-    // A refresh or root change can invalidate folders beneath an open overlay.
-    // Keep that overlay open and discard the obsolete entries when it closes.
-    if (next.settings || next.nowPlaying || next.trackActions) {
-      update(adjusted);
-      return;
-    }
-    folderLimit = undefined;
-    back(adjusted, folderDepth(next.folder) - folderDepth(adjusted.folder));
-  }
+  if (state()[marker] || state()[legacyMarker]) clearMarker();
   browser.addEventListener("popstate", onPop);
   return {
+    showPage(page: Page) {
+      navigate(base(page));
+    },
+    replacePage(page: Page) {
+      navigate({ ...view, page });
+    },
     openSettings() {
       if (!view.settings && !view.nowPlaying && !view.trackActions)
-        push({ ...view, settings: true });
+        navigate({ ...view, settings: true });
     },
     closeSettings() {
-      if (view.settings && !view.nowPlaying) back({ ...view, settings: false });
+      if (view.settings && !view.nowPlaying) navigate({ ...view, settings: false });
     },
     openNowPlaying() {
-      if (!view.nowPlaying && !view.trackActions) push({ ...view, nowPlaying: true });
+      if (!pending && !view.nowPlaying && !view.trackActions)
+        navigate({ ...view, nowPlaying: true });
     },
     closeNowPlaying() {
-      if (view.nowPlaying) back({ ...view, nowPlaying: false });
+      if (view.nowPlaying) navigate({ ...view, nowPlaying: false });
     },
     openTrackActions() {
       if (view.settings || view.nowPlaying || view.trackActions) return false;
-      return push({ ...view, trackActions: true });
+      navigate({ ...view, trackActions: true });
+      return true;
     },
     closeTrackActions() {
-      if (!view.trackActions) return;
-      const { trackActions: _trackActions, ...next } = view;
-      back(next);
-    },
-    navigateFolder(path: string) {
-      if (isAncestor(path, view.folder)) {
-        folderLimit = path;
-        if (closing) update({ ...view, folder: path });
-        else settleFolder(entries.get(activeId) ?? libraryView);
-      } else if (path && path !== view.folder && parentFolderPath(path) === view.folder) {
-        if (!view.settings && !view.nowPlaying && !view.trackActions)
-          push({ ...view, folder: path });
-      }
+      if (view.trackActions) navigate({ ...view, trackActions: false });
     },
     dispose() {
       browser.removeEventListener("popstate", onPop);
-      if (activeId) clearMarker();
-      entries.clear();
+      if (state()[marker]) clearMarker();
     },
   };
 }

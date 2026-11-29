@@ -25,6 +25,14 @@ export default defineConfig({
       icon: {
         clientBundle: {
           icons: [
+            "lucide:plus",
+            "lucide:house",
+            "lucide:library",
+            "lucide:list-music",
+            "lucide:history",
+            "lucide:chart-no-axes-column-increasing",
+            "lucide:search",
+            "lucide:loader-circle",
             "lucide:folder-open",
             "lucide:settings",
             "lucide:refresh-cw",
