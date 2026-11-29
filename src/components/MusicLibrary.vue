@@ -5,6 +5,7 @@ import { computed, ref } from "vue";
 import { useLibraryStore } from "../stores/library";
 import { usePlayerStore } from "../stores/player";
 import LibraryBrowser from "./LibraryBrowser.vue";
+import PlayHistory from "./PlayHistory.vue";
 import PlaylistBrowser from "./PlaylistBrowser.vue";
 
 defineProps<{ folderPath: string }>();
@@ -151,6 +152,7 @@ const showPlaylists = computed(() => !!rootId.value && playlistsOpen.value);
         }}
       </p>
     </UCard>
+    <PlayHistory v-if="!showPlaylists" />
     <PlaylistBrowser v-if="showPlaylists" id="library-playlists" :key="rootId" />
     <LibraryBrowser
       v-show="!showPlaylists && (tracks.length > 0 || rootId || needsPermission)"

@@ -2,6 +2,7 @@ import type { Track } from "./library";
 import { diagnostics } from "./diagnostics";
 import { trackId, type RootId } from "./catalog";
 import { capturePlayback, type SavedPlayback } from "./playback-session";
+import { observePlaybackHistory, type BeginHistoryAttempt } from "./playback-history-observer";
 
 export interface QueueEntry {
   readonly id: number;
@@ -33,7 +34,11 @@ const stopped = {
   seeking: false,
 } as const;
 
-export function createPlayer(audio: HTMLAudioElement = new Audio()) {
+export function createPlayer(
+  audio: HTMLAudioElement = new Audio(),
+  beginHistoryAttempt?: BeginHistoryAttempt,
+) {
+  const history = beginHistoryAttempt && observePlaybackHistory(audio, beginHistoryAttempt);
   let state: PlaybackState = {
     tracks: [],
     index: -1,
@@ -110,6 +115,7 @@ export function createPlayer(audio: HTMLAudioElement = new Audio()) {
     for (const listener of listeners) listener(state);
   }
   function clearSource(): void {
+    history?.finish();
     const url = objectUrl;
     objectUrl = undefined;
     audio.pause();
@@ -331,6 +337,7 @@ export function createPlayer(audio: HTMLAudioElement = new Audio()) {
       replacement = undefined;
       log("track-switch");
       if (run !== generation) return;
+      history?.start(entry.track);
       let reading = true;
       try {
         const file = await entry.track.handle.getFile();
@@ -451,6 +458,7 @@ export function createPlayer(audio: HTMLAudioElement = new Audio()) {
     )
       return;
     try {
+      history?.progress();
       audio.currentTime = Math.max(0, Math.min(state.duration, seconds));
       updatePosition();
       log("seek");
@@ -469,6 +477,7 @@ export function createPlayer(audio: HTMLAudioElement = new Audio()) {
     if (resumePosition !== undefined) {
       if (duration === null) return;
       try {
+        history?.progress();
         audio.currentTime = Math.min(duration, resumePosition);
       } catch {
         // The resource may no longer be seekable.
@@ -522,6 +531,7 @@ export function createPlayer(audio: HTMLAudioElement = new Audio()) {
   const onDiagnosticEvent = (event: Event) => log(event.type as (typeof diagnosticEvents)[number]);
   const onVisibility = () => {
     log("visibilitychange");
+    history?.progress();
     updatePosition();
   };
   for (const event of diagnosticEvents) audio.addEventListener(event, onDiagnosticEvent);
@@ -602,6 +612,7 @@ export function createPlayer(audio: HTMLAudioElement = new Audio()) {
     disposed = true;
     pending = false;
     clearSource();
+    history?.dispose();
     for (const event of diagnosticEvents) audio.removeEventListener(event, onDiagnosticEvent);
     for (const event of positionEvents) audio.removeEventListener(event, updatePosition);
     document.removeEventListener("visibilitychange", onVisibility);
@@ -631,7 +642,10 @@ export function createPlayer(audio: HTMLAudioElement = new Audio()) {
     restorePlayback,
     capturePlayback: (rootId: RootId) => capturePlayback(rootId, state, edited),
     refreshMetadata: syncMedia,
-    refreshPosition: updatePosition,
+    refreshPosition() {
+      history?.progress();
+      updatePosition();
+    },
     playAt,
     playAlbum: playTrackList,
     playPlaylist: playTrackList,

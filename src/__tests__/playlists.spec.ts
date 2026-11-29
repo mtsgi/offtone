@@ -6,7 +6,9 @@ import ui from "@nuxt/ui/vue-plugin";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import MusicLibrary from "../components/MusicLibrary.vue";
 import { trackId } from "../lib/catalog";
+import { addFavorite } from "../lib/favorites";
 import { scanDirectory, type MusicDirectory, type Track } from "../lib/library";
+import * as historyDatabase from "../lib/play-history";
 import * as database from "../lib/playlists";
 import { saveDirectory } from "../lib/storage";
 import { useLibraryStore } from "../stores/library";
@@ -267,6 +269,90 @@ describe("playlists", () => {
     button("プレイリスト").click();
     await nextTick();
     expect(browser.style.display).not.toBe("none");
+  });
+
+  it("keeps favorites, playlists and history playable through the same library", async () => {
+    const a = song("a.mp3");
+    const b = song("b.mp3");
+    const aId = trackId(firstRoot, a.path);
+    const bId = trackId(firstRoot, b.path);
+    await addFavorite(firstRoot, bId);
+    const playlist = await database.createPlaylist(firstRoot, "Mix");
+    for (const id of [bId, aId, bId]) await database.addPlaylistEntry(firstRoot, playlist.id, id);
+    for (const [id, playedAt] of [
+      [bId, 100],
+      [aId, 200],
+    ] as const) {
+      await historyDatabase.recordPlay(firstRoot, {
+        id,
+        trackId: id,
+        playedAt,
+        attempt: await historyDatabase.beginPlayAttempt(firstRoot),
+      });
+    }
+    await selectRoot(firstRoot, [a, b]);
+    mountLibrary();
+
+    root.querySelector<HTMLButtonElement>("#library-tab-favorites")!.click();
+    await vi.waitFor(() => button("お気に入りをすべて再生").click());
+    expect(player.queue.map(({ track }) => track.id)).toEqual([bId]);
+
+    button("プレイリスト").click();
+    await vi.waitFor(() => button("Mix").click());
+    await vi.waitFor(() => expect(button("プレイリストを再生").disabled).toBe(false));
+    button("プレイリストを再生").click();
+    expect(player.queue.map(({ track }) => track.id)).toEqual([bId, aId, bId]);
+    expect(root.querySelector("summary")).toBeNull();
+    button("プレイリスト").click();
+    await nextTick();
+    expect(root.querySelector("#library-tab-favorites")?.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+
+    const details = root.querySelector<HTMLDetailsElement>("details")!;
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+    await nextTick();
+    const history = details.querySelector("section");
+    expect(history?.getAttribute("aria-label")).toBe("再生履歴");
+    await vi.waitFor(() => button("この一覧を再生", details));
+    player.setShuffle(true);
+    player.setRepeat("one");
+    await nextTick();
+    const playHistory = button("この一覧を再生", details);
+    const description = document.getElementById(playHistory.getAttribute("aria-describedby")!);
+    expect(description?.textContent).toContain("現在のキューを置き換え");
+    expect(description?.textContent).toContain("シャッフルを解除");
+    expect(description?.textContent).toContain("1曲リピートを解除");
+    const playTrackList = vi.spyOn(player, "playTrackList");
+    playHistory.click();
+    expect(playTrackList).toHaveBeenCalledExactlyOnceWith(player.tracks);
+    expect(player.queue.map(({ track }) => track.id)).toEqual([aId, bId]);
+    expect(player).toMatchObject({ shuffle: false, repeat: "off" });
+    player.setRepeat("all");
+    await nextTick();
+    expect(description?.textContent).toContain("全曲リピートを維持");
+    playHistory.click();
+    expect(player.repeat).toBe("all");
+    await vi.waitFor(() => expect(player.playing).toBe(true));
+
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(historyDatabase, "clearPlayHistory").mockRejectedValueOnce(new Error("clear failed"));
+    const clear = button("再生履歴と回数を削除", details);
+    clear.click();
+    await vi.waitFor(() => {
+      expect(details.textContent).toContain("再生履歴を削除できませんでした");
+      expect(clear.disabled).toBe(false);
+    });
+    expect(button("この一覧を再生", details)).toBe(playHistory);
+    expect(player.playing).toBe(true);
+    clear.click();
+    await vi.waitFor(() => expect(details.textContent).toContain("再生履歴がありません。"));
+    expect(details.textContent).not.toContain("再生履歴を削除できませんでした");
+    expect(button("お気に入りをすべて再生")).toBeTruthy();
+    expect(
+      (await database.listPlaylistEntries(firstRoot, playlist.id))?.map(({ trackId }) => trackId),
+    ).toEqual([bId, aId, bId]);
   });
 
   it("skips missing entries, retains duplicates across restart and uses returned tracks on the next play", async () => {

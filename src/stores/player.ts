@@ -5,6 +5,7 @@ import type { Track } from "../lib/library";
 import type { RootId, TrackMetadata } from "../lib/catalog";
 import { readSavedPlayback, type SavedPlayback } from "../lib/playback-session";
 import { loadPlayback, savePlayback } from "../lib/storage";
+import { usePlayHistoryStore } from "./play-history";
 
 const POSITION_SAVE_INTERVAL = 5000;
 
@@ -17,9 +18,10 @@ interface PlaybackSession {
 
 /** 再生サービスの状態と操作を画面へ公開する。 */
 export const usePlayerStore = defineStore("player", () => {
-  const player = createPlayer();
-  const state = shallowRef(player.getState());
   let session: PlaybackSession = { ready: false, dirty: false };
+  const history = usePlayHistoryStore();
+  const player = createPlayer(undefined, (track) => history.beginAttempt(session.rootId, track));
+  const state = shallowRef(player.getState());
   let updatingLibrary = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const pendingSaves = new Map<RootId, SavedPlayback>();
@@ -50,6 +52,7 @@ export const usePlayerStore = defineStore("player", () => {
   async function flushPlayback(): Promise<void> {
     player.refreshPosition();
     await saveNow();
+    await history.flush();
   }
   const onPageHide = () => void flushPlayback();
   window.addEventListener("pagehide", onPageHide);

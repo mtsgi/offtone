@@ -83,16 +83,35 @@ if (entries) {
 
 ### 再生履歴と集計（#46）
 
-`src/lib/play-history.ts` の `recordPlay(rootId, { id, trackId, playedAt })` は履歴イベントの追加と集計の更新を同じトランザクションで行う。再生試行ごとに一意な ID を発行し、失敗後の再試行では ID と日時を再利用する。すでに記録された ID は `false` を返し、再生回数は加算しない。日時が前後して届いた場合も `lastPlayedAt` は最新の日時を保持する。
+現在のフォルダーに永続 Track ID がある曲を、実聴時間が 30 秒と曲長の半分のうち短い方に達した時点で、試行ごとに 1 回記録する。短い曲も同じ比率で判定し、曲長が不明または 0 の間は 30 秒を使う。再生開始後の音源位置の前進分を再生速度で割って加算する。一時停止やバッファ待ちの間、シークや復元で飛ばした時間は加算しない。再生を続けながら画面が非表示になった場合も、受信できたメディアイベントと表示状態の切り替え時点から進行分を観測する。OS による強制終了などで観測できなかった進行分は失われる。
 
-`listPlayHistory(rootId, limit?)` はイベントを日時降順で返す。`listPlayStats(rootId, order?, limit?)` は `"recent"`（既定、最終再生日時降順）と `"most-played"`（再生回数降順、同数なら最終再生日時降順）を選べる。上限を指定すると索引から必要件数までを読み取る。`getPlayStats(rootId, trackId)` は未集計なら `undefined` を返す。`clearPlayHistory(rootId)` は指定ルートの履歴と集計を同じトランザクションで削除する。現在の集計はクリア後に記録された全イベントが対象で、保持期間や保持件数上限は #46 で定義する。
+手動での曲選択、自動遷移、リピートは新しい再生試行を始める。同じ音源を開いたまま一時停止・中断から再開する場合は同じ試行を続ける。音源を開き直す場合、エラーから別の曲へ移る場合、PWA 更新や再読み込み後に再生を開始する場合は新しい試行になる。復元したキュー・選択・再生位置だけでは記録しない。保存は非同期で行い、失敗はライブラリの「再生履歴」に表示する。
+
+`beginPlayAttempt(rootId)` は、フォルダーごとの増加する試行番号を IndexedDB に確保する。曲の読み出しと再生開始は確保の完了を待たない。実聴条件を満たしたら `recordPlay(rootId, { id, trackId, attempt, playedAt })` に試行を渡す。履歴イベントの追加、集計の更新、保持上限の適用は同じトランザクションで行う。書き込みを再試行する場合は試行・ID・日時を再利用する。
+
+各フォルダーの履歴イベントは試行番号順で最新 1,000 件を保持し、日数による期限は設けない。再生回数と最終再生日時は、履歴を削除するまでの全記録が対象で、上限で消えたイベントも集計に含む。IndexedDB v4 は `playHistory` に一意索引 `byRootAttempt`（`[rootId, attemptSequence]`）を追加する。v3 の保存済みイベントには記録日時順で試行番号を割り当て、各ルートで最新 1,000 件まで引き継ぐ。集計とほかのライブラリデータは保持する。
+
+`settings` の `["play-history-order", rootId]` に最後に確保した番号と、上限または削除で無効になった番号の境界を保存する。同じ試行・ID または境界以前の試行は `false` を返す。端末時刻が戻った場合も新しい試行を記録できる。表示と日時順の並べ替えには記録時の端末時刻を用い、集計の `lastPlayedAt` は記録された日時の最大値を保持する。
+
+`clearPlayHistory(rootId)` は履歴と集計を削除し、そのトランザクションまでに確保された試行を無効にする。同じ画面では試行の確保・記録・削除を要求順に処理するため、削除前に始まった試行からの遅延書き込みを防ぎ、削除操作の後に始まった試行は記録できる。削除が失敗した場合は一覧と進行中の試行を維持し、履歴画面にエラーを表示する。PWA 更新時の `flushPlayback()` は位置を反映し、キューと履歴の処理完了を待つ。更新時の保存待ちの上限は 2 秒。
+
+ライブラリの「再生履歴」から「最近聴いた曲」「よく聴く曲」を開ける。各一覧は上位 100 曲を表示する。「最近聴いた曲」は最終再生日時降順、「よく聴く曲」は再生回数降順で同数の場合は最終再生日時降順。残る同順位は Track ID 降順で固定する。見つからない曲も集計を保持する。一覧の再生は共通の `playTrackList()` を使い、見つかった曲でキューを置き換える。シャッフルと1曲リピートを解除し、全曲リピートを維持する。
+
+`listPlayHistory(rootId, limit?)` はイベントを日時降順で返す。`listPlayStats(rootId, order?, limit?)` は `"recent"`（既定）と `"most-played"` を選べる。上限を指定すると索引から必要件数までを読み取る。`getPlayStats(rootId, trackId)` は未集計の場合に `undefined` を返す。
 
 ```ts
-import { listPlayStats, recordPlay } from "@/lib/play-history";
+import { beginPlayAttempt, listPlayStats, recordPlay } from "@/lib/play-history";
 
-// 記録条件を満たしたときに一度だけ作成し、失敗時は同じ event を渡す。
-const event = { id: crypto.randomUUID(), trackId, playedAt: Date.now() };
-await recordPlay(rootId, event);
+// 試行開始時に確保を開始する。再生は確保の完了を待たない。
+const reservation = beginPlayAttempt(rootId);
+// 実聴条件を満たしたときの記録。
+const playedAt = Date.now();
+await recordPlay(rootId, {
+  id: crypto.randomUUID(),
+  trackId,
+  playedAt,
+  attempt: await reservation,
+});
 const recent = await listPlayStats(rootId, "recent", 20);
 const mostPlayed = await listPlayStats(rootId, "most-played", 20);
 ```
