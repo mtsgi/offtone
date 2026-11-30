@@ -13,6 +13,7 @@ import * as historyDatabase from "../lib/play-history";
 import * as database from "../lib/playlists";
 import { saveDirectory } from "../lib/storage";
 import { useLibraryStore } from "../stores/library";
+import { usePlayHistoryStore } from "../stores/play-history";
 import { usePlayerStore } from "../stores/player";
 import { usePlaylistsStore } from "../stores/playlists";
 
@@ -312,6 +313,151 @@ describe("playlists", () => {
     root.querySelector<HTMLButtonElement>('[data-home-link="all-albums"]')!.click();
     await vi.waitFor(() => expect(covers()).toHaveLength(8));
   });
+
+  it("restores focus to the home album card after Back through the library album list", async () => {
+    const path = "album.mp3";
+    await historyDatabase.recordPlay(firstRoot, {
+      id: path,
+      trackId: trackId(firstRoot, path),
+      playedAt: 1,
+      attempt: await historyDatabase.beginPlayAttempt(firstRoot),
+    });
+    await selectRoot(firstRoot, [{ ...song(path), metadata: { album: "Record" } }]);
+    mountLibrary();
+    const card = () => root.querySelector<HTMLButtonElement>("[data-home-link^='album-']")!;
+    await vi.waitFor(() => expect(card()).toBeTruthy());
+    card().focus();
+    card().click();
+    await vi.waitFor(() => expect(button("一覧に戻る")).toBeTruthy());
+    window.history.back();
+    await vi.waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-library-group")).toBe(
+        JSON.stringify(["Record", null]),
+      ),
+    );
+    window.history.back();
+    await vi.waitFor(() => expect(document.activeElement).toBe(card()));
+  });
+
+  it("keeps the history menu, draft and focus through a same-root refresh", async () => {
+    const history = usePlayHistoryStore(pinia);
+    await selectRoot(firstRoot, [song("a.mp3"), song("b.mp3")]);
+    history.beginAttempt(firstRoot, player.tracks[0]!)!();
+    await history.flush();
+    mountLibrary();
+    button("最近聴いた曲").click();
+    const trigger = await vi.waitFor(() => {
+      const item = root.querySelector<HTMLButtonElement>('[aria-label="「a」の操作"]');
+      expect(item).toBeTruthy();
+      return item!;
+    });
+    trigger.click();
+    await nextTick();
+    const dialog = root.querySelector("dialog")!;
+    button("プレイリストに追加", dialog).click();
+    await vi.waitFor(() => button("新しいプレイリスト", dialog).click());
+    await nextTick();
+    enterName("Draft", dialog);
+    const input = dialog.querySelector("input")!;
+    input.focus();
+
+    const read = historyDatabase.listPlayStats;
+    const gate = deferred<historyDatabase.PlayStats[]>();
+    const load = vi.spyOn(historyDatabase, "listPlayStats").mockReturnValueOnce(gate.promise);
+    history.beginAttempt(firstRoot, player.tracks[1]!)!();
+    await history.flush();
+    await vi.waitFor(() => expect(load).toHaveBeenCalled());
+    expect(root.querySelector("dialog[open]")).toBe(dialog);
+    expect(document.activeElement).toBe(input);
+    gate.resolve(await read(firstRoot, "recent"));
+    await vi.waitFor(() => expect(root.querySelector('[aria-label="「b」の操作"]')).toBeTruthy());
+    expect(root.querySelector("dialog[open]")).toBe(dialog);
+    expect(input.value).toBe("Draft");
+    expect(document.activeElement).toBe(input);
+    window.history.back();
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it.each(["root", "permission", "clear"] as const)(
+    "discards visible and in-flight history on %s",
+    async (reason) => {
+      const history = usePlayHistoryStore(pinia);
+      await selectRoot(firstRoot, [song("old.mp3")]);
+      const track = player.tracks[0]!;
+      history.beginAttempt(firstRoot, track)!();
+      await history.flush();
+      mountLibrary();
+      button("最近聴いた曲").click();
+      const rows = () => root.querySelector('[aria-label="曲一覧"]');
+      await vi.waitFor(() => expect(rows()).toBeTruthy());
+      const old = await historyDatabase.listPlayStats(firstRoot);
+      const gate = deferred<historyDatabase.PlayStats[]>();
+      const load = vi.spyOn(historyDatabase, "listPlayStats").mockReturnValueOnce(gate.promise);
+      history.beginAttempt(firstRoot, track)!();
+      await history.flush();
+      await vi.waitFor(() => expect(load).toHaveBeenCalled());
+      expect(rows()).toBeTruthy();
+      if (reason === "root") {
+        await selectRoot(secondRoot, [song("new.mp3")]);
+        button("最近聴いた曲").click();
+      } else if (reason === "clear") await history.clear(firstRoot);
+      else library.needsPermission = true;
+      await nextTick();
+      expect(rows()).toBeNull();
+      gate.resolve(old);
+      await gate.promise;
+      await nextTick();
+      expect(rows()).toBeNull();
+    },
+  );
+
+  it.each([
+    ["最近聴いた曲", "recent"],
+    ["よく聴く曲", "most-played"],
+  ] as const)(
+    "prevents partial bulk playback of %s while paging and after a failed read",
+    async (label, order) => {
+      const tracks = Array.from({ length: 103 }, (_, i) => song(`song-${i}.mp3`));
+      const stats = tracks.map((track, i) => ({
+        rootId: firstRoot,
+        trackId: trackId(firstRoot, track.path),
+        playCount: 1,
+        lastPlayedAt: 200 - i,
+      }));
+      const load = vi.spyOn(historyDatabase, "listPlayStats").mockResolvedValue(stats.slice(0, 32));
+      const present = [0, 1, 2, 3, 4, 32, 99, 100];
+      await selectRoot(
+        firstRoot,
+        present.map((i) => tracks[i]!),
+      );
+      mountLibrary();
+      await vi.waitFor(() =>
+        expect(root.querySelectorAll('[aria-label="曲一覧"]')).toHaveLength(2),
+      );
+      load.mockRejectedValueOnce(new Error("storage"));
+      button(label).click();
+      await vi.waitFor(() => expect(button("再試行")).toBeTruthy());
+      const play = button("すべて再生");
+      const playList = vi.spyOn(player, "playTrackList");
+      expect(play.disabled).toBe(true);
+      play.click();
+      const gate = deferred<historyDatabase.PlayStats[]>();
+      load.mockReturnValueOnce(gate.promise);
+      button("再試行").click();
+      await vi.waitFor(() =>
+        expect(load).toHaveBeenLastCalledWith(firstRoot, order, 68, stats[31]),
+      );
+      expect(play.disabled).toBe(true);
+      play.click();
+      expect(playList).not.toHaveBeenCalled();
+      gate.resolve(stats.slice(32, 100));
+      await vi.waitFor(() => expect(play.disabled).toBe(false));
+      play.click();
+      expect(player.queue.map(({ track }) => track.id)).toEqual(
+        present.filter((i) => i < 100).map((i) => stats[i]!.trackId),
+      );
+    },
+  );
 
   it("ignores a former root's late history query and retries a failed read on the current root", async () => {
     const gate = deferred<historyDatabase.PlayStats[]>();

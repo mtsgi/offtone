@@ -110,6 +110,8 @@ const viewHistory = createViewHistory(window, (next) => {
             )
           : null;
       (opener ?? document.getElementById("home-title"))?.focus({ preventScroll: true });
+      if (opener?.hasAttribute("data-library-group"))
+        opener.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       if (!page.detail) homeTrigger = undefined;
     } else if (page.screen === "library" && previous.page.screen !== "library") {
       (

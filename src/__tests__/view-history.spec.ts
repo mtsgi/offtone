@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { createViewHistory, homeView } from "../lib/view-history";
 
 function setup(initial: Record<string, unknown> = { existing: 1 }) {
-  const entries = [initial];
+  const entries = [{ outside: true }, initial];
   const listeners = new Set<EventListener>();
-  let index = 0;
+  let index = 1;
   let pending = false;
   const back = vi.fn(() => {
     pending = true;
@@ -14,6 +14,9 @@ function setup(initial: Record<string, unknown> = { existing: 1 }) {
   });
   const browser = {
     history: {
+      get length() {
+        return entries.length;
+      },
       get state() {
         return entries[index];
       },
@@ -56,7 +59,7 @@ describe("view history", () => {
       h.controller.showPage({ screen: "playlists" });
       h.controller.showPage({ screen: "library", tab: "folders" });
     }
-    expect(h.entries).toHaveLength(2);
+    expect(h.entries).toHaveLength(3);
     h.controller.showPage({ screen: "library", tab: "folders", folder: "A/B" });
     h.controller.openSettings();
     h.controller.openNowPlaying();
@@ -101,16 +104,78 @@ describe("view history", () => {
     expect(h.changed.mock.lastCall?.[0]).toEqual(homeView);
     expect(h.back).toHaveBeenCalledOnce();
   });
-  it("removes markers from a previous session without changing other browser state", () => {
+  it("returns to the original Home entry on reload, so one Android Back leaves the app", () => {
+    const h = setup();
+    h.controller.showPage({ screen: "library", tab: "folders", folder: "A/B" });
+    h.controller.openSettings();
+    h.controller.openNowPlaying();
+    // A real document reload drops event listeners without unmounting the Vue app.
+    h.listeners.clear();
+
+    const changed = vi.fn();
+    createViewHistory(h.browser, changed);
+    expect(h.go).toHaveBeenCalledExactlyOnceWith(-5);
+    h.pop(-5);
+    expect(h.browser.history.state).toEqual({ existing: 1 });
+
+    // Forward into the old document's stack must not resurrect its screens.
+    h.pop(1);
+    expect(h.go).toHaveBeenLastCalledWith(-1);
+    h.pop(-1);
+    h.pop();
+    expect(h.browser.history.state).toEqual({ outside: true });
+    expect(changed.mock.calls.flat()).not.toContainEqual(
+      expect.objectContaining({ settings: true }),
+    );
+  });
+
+  it("queues navigation during reload recovery on top of the original Home entry", () => {
+    const h = setup();
+    h.controller.showPage({ screen: "playlists", id: "mix" });
+    h.controller.dispose();
+    const changed = vi.fn();
+    const current = createViewHistory(h.browser, changed);
+    current.showPage({ screen: "home", detail: "favorites" });
+    expect(h.go).toHaveBeenCalledExactlyOnceWith(-2);
+    h.pop(-2);
+    expect(h.browser.history.state.__offtoneView).toMatchObject({ depth: 1 });
+    h.pop();
+    expect(changed.mock.lastCall?.[0]).toEqual(homeView);
+    h.pop();
+    expect(h.browser.history.state).toEqual({ outside: true });
+  });
+
+  it("recovers a restored tab whose oldest app ancestors have been pruned", () => {
+    const h = setup();
+    h.controller.showPage({ screen: "library", tab: "folders", folder: "A/B" });
+    h.controller.openSettings();
+    h.listeners.clear();
+    // Only the current entry and its parent were restored for this origin.
+    let index = 1;
+    Object.defineProperty(h.browser, "navigation", {
+      value: {
+        get currentEntry() {
+          return { index };
+        },
+      },
+    });
+    createViewHistory(h.browser, vi.fn());
+    expect(h.go).toHaveBeenCalledExactlyOnceWith(-1);
+    index = 0;
+    h.pop(-1);
+    expect(h.browser.history.state).toEqual({ existing: 1 });
+    expect(h.go).toHaveBeenCalledOnce();
+  });
+
+  it("cleans up unrecognized and unreachable markers without altering unrelated state", () => {
     const h = setup({
       existing: 2,
       __offtoneView: { token: "old", depth: 3 },
       __offtoneNowPlaying: "old",
     });
+    expect(h.go).not.toHaveBeenCalled();
     expect(h.browser.history.state).toEqual({ existing: 2 });
-    h.controller.openSettings();
     h.controller.dispose();
-    expect(h.browser.history.state).toEqual({ existing: 2 });
     expect(h.listeners.size).toBe(0);
   });
 });

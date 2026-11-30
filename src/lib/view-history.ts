@@ -87,7 +87,29 @@ export function createViewHistory(browser: Window, setView: (view: AppView) => v
     update(next);
     reconcile();
   }
+  function recoverPreviousSession() {
+    const entry = state()[marker] as { token?: string; depth?: number } | undefined;
+    if (!entry || entry.token === token) return false;
+    // A reload (including a service worker update) starts at Home, but keeps
+    // all the browser entries. Return to the original Home entry before
+    // accepting new pushes, so the next native Back can leave the app.
+    if (
+      typeof entry.token !== "string" ||
+      typeof entry.depth !== "number" ||
+      !Number.isSafeInteger(entry.depth) ||
+      entry.depth <= 0
+    )
+      return false;
+    // Restored tabs can keep only part of the stack. Stay within the
+    // same-origin entries still reachable from this document.
+    const steps = Math.min(entry.depth, browser.navigation?.currentEntry?.index ?? entry.depth);
+    if (steps <= 0 || steps >= browser.history.length) return false;
+    pending = true;
+    browser.history.go(-steps);
+    return true;
+  }
   function onPop() {
+    if (recoverPreviousSession()) return;
     const entry = state()[marker] as { token?: string; depth?: number } | undefined;
     depth = entry?.token === token && typeof entry.depth === "number" ? entry.depth : 0;
     if (!depth && (entry || state()[legacyMarker])) clearMarker();
@@ -100,8 +122,8 @@ export function createViewHistory(browser: Window, setView: (view: AppView) => v
       update(path[depth]!);
     }
   }
-  if (state()[marker] || state()[legacyMarker]) clearMarker();
   browser.addEventListener("popstate", onPop);
+  if (!recoverPreviousSession() && (state()[marker] || state()[legacyMarker])) clearMarker();
   return {
     showPage(page: Page) {
       navigate(base(page));
@@ -133,7 +155,6 @@ export function createViewHistory(browser: Window, setView: (view: AppView) => v
     },
     dispose() {
       browser.removeEventListener("popstate", onPop);
-      if (state()[marker]) clearMarker();
     },
   };
 }

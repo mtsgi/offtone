@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef, watch, watchEffect } from "vue";
+import { computed, onScopeDispose, ref, shallowRef, watch, watchEffect } from "vue";
 import { buildCatalog, type Album } from "../lib/music-catalog";
 import { listPlayStats, type PlayStats, type PlayStatsOrder } from "../lib/play-history";
 import type { Page } from "../lib/view-history";
@@ -26,64 +26,87 @@ export function useListeningActivity(page: () => Page | undefined) {
     }
     return { byTrack, count: tagged.length };
   });
-  const root = computed(() =>
-    !library.needsPermission && !library.busy ? library.rootId : undefined,
-  );
+  const root = computed(() => (library.needsPermission ? undefined : library.rootId));
   const revision = computed(() => root.value && history.revisions.get(root.value));
+  const cleared = computed(() => root.value && history.clears.get(root.value));
   function collection(order: PlayStatsOrder) {
-    const rows = shallowRef<PlayStats[]>([]);
+    const loaded = shallowRef<PlayStats[]>([]);
+    const visible = shallowRef(loaded.value);
     const exhausted = ref(false);
     const failed = ref(false);
     const loading = ref(false);
-    const albums = computed(() => {
+    function albumsFor(rows: PlayStats[]) {
       const found = new Set<Album>();
-      for (const row of rows.value) {
+      for (const row of rows) {
         const album = albumIndex.value.byTrack.get(row.trackId);
         if (album) found.add(album);
       }
       return [...found];
-    });
-    const listed = computed(() => rows.value.slice(0, HISTORY_LIST_LIMIT));
+    }
+    const loadedAlbums = computed(() => albumsFor(loaded.value));
+    const albums = computed(() =>
+      visible.value === loaded.value ? loadedAlbums.value : albumsFor(visible.value),
+    );
+    const listed = computed(() => visible.value.slice(0, HISTORY_LIST_LIMIT));
     const playable = computed(() =>
       listed.value.flatMap((row) => tracks.value.get(row.trackId) ?? []),
     );
+    const complete = computed(
+      () =>
+        visible.value === loaded.value &&
+        (exhausted.value || listed.value.length === HISTORY_LIST_LIMIT),
+    );
+
     let generation = 0;
+    function invalidate() {
+      generation++;
+      loaded.value = [];
+      exhausted.value = failed.value = loading.value = false;
+    }
+    watch([revision, () => library.busy], invalidate, { flush: "sync" });
     watch(
-      [root, () => library.rootRevision, revision],
+      [root, () => library.rootRevision, cleared],
       () => {
-        generation++;
-        rows.value = [];
-        exhausted.value = failed.value = loading.value = false;
+        invalidate();
+        visible.value = loaded.value;
       },
       { flush: "sync" },
     );
+    onScopeDispose(() => generation++);
 
-    // Page through the existing index only until this screen has enough rows
-    // and distinct albums. The detail screen continues from the same cursor.
+    // Build the new snapshot separately. Keep the mounted list and its menu
+    // until the replacement has enough tracks and albums for this screen.
     watchEffect(() => {
       const active = page();
       const rootId = root.value;
-      if (!rootId || active?.screen !== "home" || exhausted.value || failed.value || loading.value)
+      if (!rootId || library.busy || active?.screen !== "home" || failed.value || loading.value)
         return;
       const detail = active.detail;
-      const preview = !detail;
+      if (detail && detail !== order && !(order === "recent" && detail === "recent-albums")) return;
+      const rows = loaded.value;
       const needsTracks =
-        detail === order
-          ? rows.value.length < HISTORY_LIST_LIMIT
-          : preview && playable.value.length < 5 && rows.value.length < HISTORY_LIST_LIMIT;
-      const albumLimit = detail === "recent-albums" ? Infinity : preview ? 6 : 0;
+        rows.length < HISTORY_LIST_LIMIT &&
+        (detail === order ||
+          (!detail && rows.filter((row) => tracks.value.has(row.trackId)).length < 5));
       const needsAlbums =
         order === "recent" &&
-        albumLimit > 0 &&
-        albums.value.length < Math.min(albumLimit, albumIndex.value.count);
-      if (!needsTracks && !needsAlbums) return;
-      const batch = detail === order ? HISTORY_LIST_LIMIT - rows.value.length : 32;
+        (!detail || detail === "recent-albums") &&
+        loadedAlbums.value.length < Math.min(detail ? Infinity : 6, albumIndex.value.count);
+      if (exhausted.value || (!needsTracks && !needsAlbums)) {
+        visible.value = rows;
+        return;
+      }
+      const batch = detail === order ? HISTORY_LIST_LIMIT - rows.length : 32;
       const visit = generation;
       loading.value = true;
-      void listPlayStats(rootId, order, batch, rows.value[rows.value.length - 1])
+      void listPlayStats(rootId, order, batch, rows[rows.length - 1])
         .then((result) => {
           if (visit !== generation) return;
-          rows.value = [...rows.value, ...result];
+          const next = [...rows, ...result];
+          // A cold read or a continuation can show each page immediately.
+          // A refresh keeps its previous snapshot until the replacement is ready.
+          if (!visible.value.length || visible.value === rows) visible.value = next;
+          loaded.value = next;
           exhausted.value = result.length < batch;
         })
         .catch(() => {
@@ -97,6 +120,7 @@ export function useListeningActivity(page: () => Page | undefined) {
       rows: listed,
       playable,
       albums,
+      complete,
       loading,
       failed,
       retry: () => {

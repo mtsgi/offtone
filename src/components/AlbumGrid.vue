@@ -3,17 +3,30 @@ import UIcon from "@nuxt/ui/components/Icon.vue";
 import type { Album } from "../lib/music-catalog";
 import ArtworkImage from "./ArtworkImage.vue";
 
-defineProps<{ albums: Album[] }>();
+defineProps<{ albums: Album[]; homePreview?: boolean }>();
 const emit = defineEmits<{ open: [key: string] }>();
 </script>
 
 <template>
-  <ul class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
-    <li v-for="item in albums" :key="item.key" class="min-w-0">
+  <ul
+    class="grid gap-x-4 gap-y-5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6"
+    :class="
+      homePreview
+        ? 'max-sm:auto-cols-[42%] max-sm:grid-flow-col max-sm:snap-x max-sm:overflow-x-auto max-sm:p-1'
+        : 'grid-cols-2'
+    "
+  >
+    <li
+      v-for="item in albums"
+      :key="item.key"
+      class="min-w-0"
+      :class="{ 'max-sm:snap-start': homePreview }"
+    >
       <button
         type="button"
         class="w-full rounded text-left focus-visible:outline-2"
         :data-library-group="item.key"
+        :data-home-link="homePreview ? `album-${item.key}` : undefined"
         @click="emit('open', item.key)"
       >
         <span

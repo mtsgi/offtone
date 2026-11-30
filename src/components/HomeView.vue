@@ -72,6 +72,7 @@ function openAlbum(group: string) {
       v-else-if="detail === 'recent' || detail === 'most-played'"
       :rows="historyList.rows.value"
       :loading="historyList.loading.value"
+      :complete="historyList.complete.value"
       :failed="historyList.failed.value"
       @retry="historyList.retry"
     />
@@ -126,7 +127,7 @@ function openAlbum(group: string) {
             @click="open('recent-albums')"
           />
         </div>
-        <AlbumGrid :albums="recent.albums.value.slice(0, 6)" @open="openAlbum" />
+        <AlbumGrid home-preview :albums="recent.albums.value.slice(0, 6)" @open="openAlbum" />
       </section>
       <div v-if="sections.some((section) => section.rows.length)" class="grid gap-6 lg:grid-cols-2">
         <template v-for="section in sections" :key="section.key">

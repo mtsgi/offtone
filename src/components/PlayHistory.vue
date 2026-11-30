@@ -8,7 +8,12 @@ import { usePlayerStore } from "../stores/player";
 import ListPlayback from "./ListPlayback.vue";
 import TrackList from "./TrackList.vue";
 
-const props = defineProps<{ rows: PlayStats[]; loading: boolean; failed: boolean }>();
+const props = defineProps<{
+  rows: PlayStats[];
+  loading: boolean;
+  failed: boolean;
+  complete: boolean;
+}>();
 const emit = defineEmits<{ retry: [] }>();
 const library = useLibraryStore();
 const history = usePlayHistoryStore();
@@ -65,7 +70,8 @@ function clear() {
     <template v-if="playable.length">
       <ListPlayback
         :order="`${playable.length} 曲を一覧順`"
-        @play="player.playTrackList(playable)"
+        :disabled="!complete"
+        @play="complete && player.playTrackList(playable)"
       />
       <TrackList :tracks="playable"
         ><template #track-detail="{ track }">{{
