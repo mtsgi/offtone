@@ -1,71 +1,62 @@
-<script setup vapor lang="ts">
+<script setup lang="ts">
 import UButton from "@nuxt/ui/components/Button.vue";
-import { computed, nextTick, ref, useId, useTemplateRef, watch } from "vue";
-import { trackArtist, trackTitle } from "../lib/music-catalog";
-import type { PlaylistEntryId } from "../lib/playlists";
+import UIcon from "@nuxt/ui/components/Icon.vue";
+import UDropdownMenu from "@nuxt/ui/components/DropdownMenu.vue";
+import { computed, nextTick, ref, useId, watch } from "vue";
+import { useViewLayer } from "../composables/view-layer";
 import { useLibraryStore } from "../stores/library";
 import { usePlaylistsStore } from "../stores/playlists";
+import ArtworkImage from "./ArtworkImage.vue";
+import ActionPanel from "./ActionPanel.vue";
 import ListPlayback from "./ListPlayback.vue";
+import PlaylistEditor from "./PlaylistEditor.vue";
+import TrackList from "./TrackList.vue";
 import PlaylistNameForm from "./PlaylistNameForm.vue";
 
 const emit = defineEmits<{ open: [id: string]; back: [] }>();
 const store = usePlaylistsStore();
 const library = useLibraryStore();
-const editing = ref<"create" | "rename" | "delete">();
+const heading = ref<HTMLElement>();
+const trigger = ref<HTMLElement>();
+const doneButton = ref<InstanceType<typeof UButton>>();
+const menu = useViewLayer("playlist-menu");
+const editing = useViewLayer("edit-playlist", () => trigger.value);
+const nameForm = useViewLayer("playlist-name", () => trigger.value);
+const deletion = useViewLayer("delete-playlist", () => trigger.value);
 const notice = ref("");
-const heading = useTemplateRef("heading");
-const cancelDelete = useTemplateRef("cancelDelete");
 const id = useId();
 const disabled = computed(() => !store.available || store.pending);
-const rowId = (entry: PlaylistEntryId) => `${id}-${entry}`;
-
+const commands = [
+  { label: "曲順を編集", icon: "i-lucide-grip-vertical", layer: editing },
+  { label: "名前を変更", icon: "i-lucide-pencil", layer: nameForm },
+  { label: "削除", icon: "i-lucide-trash-2", layer: deletion },
+].map((item) => ({
+  label: item.label,
+  icon: item.icon,
+  onSelect: (event: Event) => {
+    event.preventDefault();
+    menu.close();
+    item.layer.show(trigger.value);
+  },
+}));
 watch(
   () => store.selected?.id,
   () => {
-    editing.value = undefined;
     notice.value = "";
-    heading.value?.focus();
+    void nextTick(() => heading.value?.focus());
   },
-  { flush: "post" },
 );
-
-async function dismissEditor() {
-  editing.value = undefined;
-  await nextTick();
-  heading.value?.focus();
-}
-
-async function saveName(name: string) {
-  if (await (editing.value === "rename" ? store.rename(name) : store.create(name))) {
-    await dismissEditor();
+watch(editing.open, async (value) => {
+  if (value) {
+    await nextTick();
+    doneButton.value?.$el.focus();
   }
+});
+async function save(name: string) {
+  if (await (store.selected ? store.rename(name) : store.create(name))) nameForm.close();
 }
-
-async function confirmDelete() {
-  editing.value = "delete";
-  await nextTick();
-  cancelDelete.value?.$el?.focus();
-}
-
-async function focusRow(id?: PlaylistEntryId) {
-  await nextTick();
-  if (!heading.value) return;
-  ((id && document.getElementById(rowId(id))) || heading.value).focus();
-}
-
-async function move(id: PlaylistEntryId, direction: -1 | 1) {
-  await store.moveEntry(id, direction);
-  await focusRow(id);
-}
-
-async function removeEntry(id: PlaylistEntryId, index: number) {
-  const sibling = store.items[index + 1] ?? store.items[index - 1];
-  const removed = await store.removeEntry(id);
-  await focusRow(removed ? sibling?.id : id);
-}
-
-function play() {
-  const result = store.play();
+function play(entry?: string) {
+  const result = store.play(entry);
   if (!result) return;
   notice.value = !result.playable
     ? "再生できる曲がありません。現在のキューを維持しました。"
@@ -73,158 +64,107 @@ function play() {
       ? `見つからない ${result.missing} 曲をスキップしました。`
       : "";
 }
-
-function missingPath(trackId: string): string {
-  // playlists.ts validates the [rootId, relativePath] ID when saving.
-  const [, path] = JSON.parse(trackId) as [string, string];
-  return path;
-}
 </script>
-
 <template>
-  <section :aria-labelledby="id" class="space-y-4">
+  <section
+    :aria-labelledby="id"
+    class="space-y-4"
+    @keydown.esc="editing.open.value && editing.close()"
+  >
     <UButton
-      v-if="store.selected"
+      v-if="store.selected && !editing.open.value"
       color="neutral"
       variant="ghost"
       icon="i-lucide-arrow-left"
       class="min-h-11"
-      :disabled="store.pending"
       @click="emit('back')"
+      >一覧に戻る</UButton
     >
-      一覧に戻る
-    </UButton>
-    <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex items-center justify-between gap-2">
       <div class="min-w-0">
         <h2 :id="id" ref="heading" tabindex="-1" class="text-2xl font-semibold wrap-anywhere">
           {{ store.selected?.name ?? "プレイリスト" }}
         </h2>
         <p v-if="store.selected" class="text-sm text-muted">{{ store.items.length }} 曲</p>
       </div>
+      <UButton v-if="editing.open.value" ref="doneButton" class="min-h-11" @click="editing.close"
+        >完了</UButton
+      >
+      <template v-else-if="store.selected">
+        <button
+          ref="trigger"
+          type="button"
+          class="grid size-11 shrink-0 place-items-center rounded-md hover:bg-elevated"
+          aria-label="プレイリストの操作"
+          aria-haspopup="menu"
+          :aria-expanded="menu.open.value"
+          :disabled="disabled"
+          @click="menu.show(trigger)"
+        >
+          <UIcon name="i-lucide-ellipsis" />
+        </button>
+        <UDropdownMenu
+          v-if="menu.open.value"
+          open
+          :items="commands"
+          :modal="false"
+          :portal="false"
+          :content="{ reference: trigger, align: 'end' }"
+          :ui="{ item: 'min-h-11' }"
+          @update:open="!$event && menu.close()"
+        />
+      </template>
       <UButton
-        v-if="!store.selected && !editing && library.rootId"
+        v-else-if="library.rootId"
         icon="i-lucide-plus"
         class="min-h-11"
         :disabled="disabled"
-        @click="editing = 'create'"
+        @click="nameForm.show($event.currentTarget as HTMLElement)"
         >作成</UButton
       >
     </div>
     <p v-if="store.error" class="text-sm text-error" role="alert">{{ store.error }}</p>
-    <p v-if="store.pending" class="text-sm text-muted" role="status">処理中…</p>
-
-    <template v-if="store.selected">
-      <div class="flex flex-wrap items-center gap-2">
-        <ListPlayback order="保存順" :disabled="disabled || !store.items.length" @play="play" />
-        <template v-if="!editing">
-          <UButton
-            color="neutral"
-            variant="outline"
-            class="min-h-11"
-            :disabled="disabled"
-            @click="editing = 'rename'"
-          >
-            名前を変更
-          </UButton>
-          <UButton
-            color="error"
-            variant="ghost"
-            class="min-h-11"
-            :disabled="disabled"
-            @click="confirmDelete"
-          >
-            削除
-          </UButton>
-        </template>
-      </div>
-      <p role="status" class="text-sm text-muted" :class="{ 'sr-only': !notice }">{{ notice }}</p>
-
+    <p v-if="store.pending" class="sr-only" role="status">処理中…</p>
+    <ActionPanel
+      :open="nameForm.open.value"
+      :title="store.selected ? '名前を変更' : 'プレイリストを作成'"
+      @close="nameForm.close"
+    >
       <PlaylistNameForm
-        v-if="editing === 'rename'"
-        :initial-name="store.selected.name"
+        :initial-name="store.selected?.name"
         :disabled="disabled"
-        @save="saveName"
-        @cancel="dismissEditor"
+        @save="save"
+        @cancel="nameForm.close"
       />
-      <div v-else-if="editing === 'delete'" class="space-y-2 rounded-md border border-default p-3">
-        <p class="text-sm wrap-anywhere">
-          「{{ store.selected.name }}」を削除しますか？音楽ファイルは残ります。
-        </p>
-        <div class="flex flex-wrap gap-2">
-          <UButton
-            ref="cancelDelete"
-            color="neutral"
-            variant="outline"
-            class="min-h-11"
-            @click="dismissEditor"
-          >
-            キャンセル
-          </UButton>
-          <UButton color="error" class="min-h-11" :disabled="disabled" @click="store.remove">
-            削除する
-          </UButton>
-        </div>
-      </div>
-
-      <p v-if="!store.items.length" class="py-2 text-sm text-muted">曲が入っていません。</p>
-      <ol v-else class="divide-y divide-default" aria-label="プレイリストの曲">
-        <li
-          v-for="(item, index) in store.items"
-          :id="rowId(item.id)"
-          :key="item.id"
-          tabindex="-1"
-          class="flex min-h-16 flex-wrap items-center justify-between gap-x-3 rounded-sm py-2"
+      <p v-if="store.error" role="alert" class="text-error">{{ store.error }}</p>
+    </ActionPanel>
+    <ActionPanel :open="deletion.open.value" title="プレイリストを削除" @close="deletion.close">
+      <p>「{{ store.selected?.name }}」を削除しますか？音楽ファイルは残ります。</p>
+      <div class="mt-4 flex gap-2">
+        <UButton color="neutral" variant="outline" class="min-h-11" @click="deletion.close"
+          >キャンセル</UButton
         >
-          <div class="min-w-36 flex-1 wrap-anywhere">
-            <p class="font-medium">
-              {{ item.track ? trackTitle(item.track) : missingPath(item.trackId) }}
-            </p>
-            <p class="text-sm text-muted">
-              {{ item.track ? trackArtist(item.track) : "曲が見つかりません" }}
-            </p>
-          </div>
-          <div class="flex">
-            <UButton
-              color="neutral"
-              variant="ghost"
-              icon="i-lucide-arrow-up"
-              class="min-h-11 min-w-11 justify-center"
-              :aria-label="`${index + 1} 曲目を上へ移動`"
-              :disabled="disabled || index === 0"
-              @click="move(item.id, -1)"
-            />
-            <UButton
-              color="neutral"
-              variant="ghost"
-              icon="i-lucide-arrow-down"
-              class="min-h-11 min-w-11 justify-center"
-              :aria-label="`${index + 1} 曲目を下へ移動`"
-              :disabled="disabled || index === store.items.length - 1"
-              @click="move(item.id, 1)"
-            />
-            <UButton
-              color="neutral"
-              variant="ghost"
-              icon="i-lucide-x"
-              class="min-h-11 min-w-11 justify-center"
-              :aria-label="`${index + 1} 曲目をプレイリストから削除`"
-              :disabled="disabled"
-              @click="removeEntry(item.id, index)"
-            />
-          </div>
-        </li>
-      </ol>
-    </template>
-
-    <template v-else>
-      <PlaylistNameForm
-        v-if="editing === 'create'"
-        :disabled="disabled"
-        @save="saveName"
-        @cancel="dismissEditor"
+        <UButton color="error" class="min-h-11" :disabled="disabled" @click="store.remove"
+          >削除する</UButton
+        >
+      </div>
+      <p v-if="store.error" role="alert" class="text-error">{{ store.error }}</p>
+    </ActionPanel>
+    <template v-if="store.selected">
+      <ListPlayback
+        v-if="!editing.open.value"
+        order="保存順"
+        :disabled="disabled || !store.items.length"
+        @play="play()"
       />
+      <p role="status" :class="notice ? 'text-sm text-muted' : 'sr-only'">{{ notice }}</p>
+      <p v-if="!store.items.length" class="py-2 text-sm text-muted">曲が入っていません。</p>
+      <PlaylistEditor v-if="editing.open.value" />
+      <TrackList v-else-if="store.items.length" :entries="store.items" @play-entry="play" />
+    </template>
+    <template v-else>
       <UButton
-        v-if="store.error && !editing"
+        v-if="store.error"
         color="neutral"
         variant="ghost"
         class="min-h-11"
@@ -244,14 +184,27 @@ function missingPath(trackId: string): string {
             color="neutral"
             variant="ghost"
             trailing-icon="i-lucide-chevron-right"
-            icon="i-lucide-list-music"
+            :aria-label="playlist.name"
             class="min-h-14 gap-3 text-left wrap-anywhere"
             :ui="{ trailingIcon: 'ms-auto', leadingIcon: 'text-muted' }"
             :disabled="store.pending"
             :data-playlist="playlist.id"
             @click="emit('open', playlist.id)"
           >
-            {{ playlist.name }}
+            <span
+              class="relative grid size-10 shrink-0 place-items-center overflow-hidden rounded bg-elevated"
+              aria-hidden="true"
+            >
+              <UIcon name="i-lucide-list-music" /><ArtworkImage
+                :src="store.summaries.get(playlist.id)?.artwork"
+              />
+            </span>
+            <span class="min-w-0"
+              ><span class="block truncate">{{ playlist.name }}</span
+              ><span class="block text-xs text-muted"
+                >{{ store.summaries.get(playlist.id)?.count ?? 0 }} 曲</span
+              ></span
+            >
           </UButton>
         </li>
       </ul>

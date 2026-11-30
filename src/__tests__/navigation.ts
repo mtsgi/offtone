@@ -18,3 +18,13 @@ export function tab(root: ParentNode, label: string) {
   if (!result) throw new Error(`Missing library tab: ${label}`);
   return result;
 }
+
+export function openPanel(root: ParentNode): HTMLElement {
+  const panel = root.querySelector<HTMLElement>('[role="dialog"][data-state="open"]');
+  if (!panel) throw new Error("Missing open dialog");
+  return panel;
+}
+
+export function closePanel(panel: ParentNode) {
+  panel.querySelector<HTMLButtonElement>('button[aria-label="閉じる"]')!.click();
+}

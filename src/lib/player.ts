@@ -376,8 +376,8 @@ export function createPlayer(
   function playId(id: number): Promise<void> {
     return playSelection(id);
   }
-  async function playTrackList(tracks: readonly Track[]): Promise<void> {
-    if (disposed || !tracks.length) return;
+  async function playTrackList(tracks: readonly Track[], startIndex = 0): Promise<void> {
+    if (disposed || !Number.isInteger(startIndex) || !tracks[startIndex]) return;
     // Require tracks from the current library. A stale selection may belong to another
     // folder with the same relative paths.
     const library = new Set(state.tracks);
@@ -385,7 +385,7 @@ export function createPlayer(
 
     const queue = tracks.map(makeEntry);
     edited = true;
-    await playSelection(queue[0]!.id, queue);
+    await playSelection(queue[startIndex]!.id, queue);
   }
   async function playAt(target: number): Promise<void> {
     const track = state.tracks[target];

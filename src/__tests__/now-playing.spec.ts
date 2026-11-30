@@ -1,4 +1,4 @@
-import { navigate, tab } from "./navigation";
+import { navigate, openPanel, tab } from "./navigation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createApp, nextTick, vaporInteropPlugin } from "vue";
 import { IDBFactory } from "fake-indexeddb";
@@ -365,8 +365,7 @@ describe("Now Playing", () => {
     await tick();
     expect(root.querySelector("footer")).not.toBeNull();
     player.removeFromQueue(player.currentId!);
-    await tick();
-    expect(root.querySelector("footer")).toBeNull();
+    await vi.waitFor(() => expect(root.querySelector("footer")).toBeNull());
   });
 
   it("opens and closes with focus restoration without replacing playback or queue", async () => {
@@ -422,6 +421,32 @@ describe("Now Playing", () => {
     expect(audio.src).toBe(source);
     expect(created).toHaveBeenCalledTimes(1);
   });
+  it("opens the queue on top of Now Playing and returns to the queue button without changing audio", async () => {
+    player.setTracks([track("first.mp3"), track("second.mp3")]);
+    await player.playAt(0);
+    player.updateTrackMetadata(player.current!, { title: "First song", artist: "Artist" });
+    const { queue, currentId } = player;
+    const src = audio!.src;
+    miniPlayerButton().click();
+    await tick();
+    const trigger = [...root.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("キュー ("),
+    )!;
+    trigger.click();
+    const panel = await vi.waitFor(() => openPanel(root));
+    expect(panel.querySelector('[aria-current="true"]')?.textContent).toContain("First song");
+    expect(panel.textContent).toContain("Artist");
+    history.back();
+    await vi.waitFor(() =>
+      expect(root.querySelector('[role="dialog"][data-state="open"]')).toBeNull(),
+    );
+    expect(root.querySelector("dialog")?.open).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+    expect(player.currentId).toBe(currentId);
+    expect(player.queue).toBe(queue);
+    expect(audio!.src).toBe(src);
+  });
+
   it("keeps play separate and reflects metadata, artwork, tracks and controls", async () => {
     player.setTracks([track("first.mp3"), track("second.mp3")]);
     await tick();
@@ -477,7 +502,7 @@ describe("track menu and browser history", () => {
     const before = player.queue;
     opener.click();
     await tick();
-    const menu = root.querySelector<HTMLDialogElement>("dialog[open]")!;
+    const menu = await vi.waitFor(() => openPanel(root));
     const next = [...menu.querySelectorAll("button")].find((item) =>
       item.textContent?.includes("次に再生"),
     )!;
@@ -493,9 +518,11 @@ describe("track menu and browser history", () => {
 
     opener.click();
     await tick();
-    expect(root.querySelector("dialog[open]")).not.toBeNull();
+    expect(root.querySelector('[role="dialog"][data-state="open"]')).not.toBeNull();
     history.back();
-    await vi.waitFor(() => expect(root.querySelector("dialog[open]")).toBeNull());
+    await vi.waitFor(() =>
+      expect(root.querySelector('[role="dialog"][data-state="open"]')).toBeNull(),
+    );
     expect(history.state).toEqual(folderEntry);
     expect(document.activeElement).toBe(opener);
     expect(root.querySelector('[aria-current="location"]')?.textContent).toBe("Disc");

@@ -80,8 +80,9 @@ describe("view history", () => {
     const h = setup();
     h.controller.showPage({ screen: "home", detail: "recent" });
     h.controller.showPage({ screen: "playlists", id: "mix" });
-    h.controller.openTrackActions();
-    expect(h.controller.openTrackActions()).toBe(false);
+    h.controller.pushLayer("actions");
+    h.controller.pushLayer("actions");
+    expect(h.browser.history.state.__offtoneView).toMatchObject({ depth: 3 });
     h.pop();
     expect(h.changed.mock.lastCall?.[0].page).toEqual({ screen: "playlists", id: "mix" });
     h.pop();
@@ -143,6 +144,35 @@ describe("view history", () => {
     expect(changed.mock.lastCall?.[0]).toEqual(homeView);
     h.pop();
     expect(h.browser.history.state).toEqual({ outside: true });
+  });
+
+  it("backs out of the queue to Now Playing, then to the editor and the original playlist", () => {
+    const h = setup();
+    h.controller.showPage({ screen: "playlists", id: "mix" });
+    h.controller.pushLayer("editor");
+    h.controller.openNowPlaying();
+    h.controller.pushLayer("queue");
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0]).toMatchObject({ nowPlaying: true, layers: ["editor"] });
+    h.controller.closeNowPlaying();
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0]).toMatchObject({ nowPlaying: false, layers: ["editor"] });
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0].page).toEqual({ screen: "playlists", id: "mix" });
+    expect(h.changed.mock.lastCall?.[0].layers).toBeUndefined();
+  });
+
+  it("keeps the original page on dialog Back and leaves browser history alone during teardown", () => {
+    const h = setup();
+    const page = { screen: "home" } as const;
+    h.controller.showPage(page);
+    h.controller.pushLayer("help");
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0].page).toBe(page);
+    h.controller.pushLayer("help");
+    h.controller.dispose();
+    h.controller.dismissLayer("help");
+    expect(h.back).not.toHaveBeenCalled();
   });
 
   it("recovers a restored tab whose oldest app ancestors have been pruned", () => {

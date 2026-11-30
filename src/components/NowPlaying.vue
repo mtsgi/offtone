@@ -7,6 +7,9 @@ import { usePlayerStore } from "../stores/player";
 import type { RepeatMode } from "../lib/player";
 import { formatTime } from "../lib/format-time";
 import ArtworkImage from "./ArtworkImage.vue";
+import ActionPanel from "./ActionPanel.vue";
+import { useViewLayer } from "../composables/view-layer";
+import { trackArtist, trackTitle } from "../lib/music-catalog";
 import FavoriteToggle from "./FavoriteToggle.vue";
 
 const props = defineProps<{ open: boolean }>();
@@ -25,6 +28,7 @@ const {
   volume,
   error,
 } = storeToRefs(player);
+const queuePanel = useViewLayer("queue");
 const dialog = ref<HTMLDialogElement>();
 const closeButton = ref<HTMLButtonElement>();
 const modes: RepeatMode[] = ["off", "all", "one"];
@@ -49,7 +53,8 @@ function hide() {
   if (!dialog.value?.open) return;
   dialog.value.close();
   document.body.style.overflow = previousOverflow;
-  previousFocus?.focus();
+  if (previousFocus?.isConnected) previousFocus.focus();
+  else document.querySelector<HTMLElement>("main:not([hidden] main) h2[tabindex]")?.focus();
 }
 onMounted(() => {
   if (props.open) show();
@@ -72,7 +77,7 @@ onBeforeUnmount(hide);
     class="now-playing"
     aria-labelledby="now-playing-label"
     aria-modal="true"
-    @cancel.prevent="emit('close')"
+    @cancel.prevent="queuePanel.open.value ? queuePanel.close() : emit('close')"
   >
     <div class="now-playing-content">
       <header class="now-playing-header">
@@ -114,7 +119,7 @@ onBeforeUnmount(hide);
       <div class="now-playing-controls">
         <input
           type="range"
-          class="w-full"
+          class="h-11 w-full"
           aria-label="再生位置"
           :aria-valuetext="`${formatTime(currentTime)} / ${formatTime(duration)}`"
           min="0"
@@ -176,13 +181,12 @@ onBeforeUnmount(hide);
             @click="cycleRepeat"
           />
         </div>
-        <details class="now-playing-details">
-          <summary>音量と再生キュー ({{ queue.length }})</summary>
-          <label class="flex items-center gap-3 py-3 text-sm"
+        <div class="flex items-center gap-3">
+          <label class="flex min-w-0 flex-1 items-center gap-3 py-3 text-sm"
             ><span>音量</span
             ><input
               type="range"
-              class="min-w-0 flex-1"
+              class="h-11 min-w-0 flex-1"
               aria-label="音量"
               min="0"
               max="1"
@@ -190,7 +194,23 @@ onBeforeUnmount(hide);
               :value="volume"
               @input="player.setVolume(inputValue($event))"
           /></label>
-          <ol class="queue-list">
+          <UButton
+            icon="i-lucide-list-music"
+            color="neutral"
+            variant="soft"
+            class="min-h-11"
+            aria-haspopup="dialog"
+            @click="queuePanel.show($event.currentTarget as HTMLElement)"
+            >キュー ({{ queue.length }})</UButton
+          >
+        </div>
+        <ActionPanel
+          sheet
+          :open="queuePanel.open.value"
+          title="再生キュー"
+          @close="queuePanel.close"
+        >
+          <ol class="queue-list divide-y divide-default">
             <li
               v-for="(entry, queueIndex) in queue"
               :key="entry.id"
@@ -199,15 +219,21 @@ onBeforeUnmount(hide);
               <UButton
                 class="min-w-0 flex-1 justify-start"
                 color="neutral"
+                :aria-current="entry.id === currentId ? 'true' : undefined"
                 :variant="entry.id === currentId ? 'soft' : 'ghost'"
                 @click="player.playId(entry.id)"
-                ><span class="truncate">{{ entry.track.path }}</span></UButton
+                ><span class="min-w-0 text-left"
+                  ><span class="block truncate">{{ trackTitle(entry.track) }}</span
+                  ><span class="block truncate text-xs text-toned">{{
+                    trackArtist(entry.track)
+                  }}</span></span
+                ></UButton
               >
               <UButton
                 color="neutral"
                 variant="ghost"
                 icon="i-lucide-arrow-up"
-                :aria-label="`${entry.track.path} を上へ`"
+                :aria-label="`${queueIndex + 1} 曲目 ${trackTitle(entry.track)} を上へ`"
                 :disabled="queueIndex === 0"
                 @click="player.moveQueue(queueIndex, queueIndex - 1)"
               />
@@ -215,7 +241,7 @@ onBeforeUnmount(hide);
                 color="neutral"
                 variant="ghost"
                 icon="i-lucide-arrow-down"
-                :aria-label="`${entry.track.path} を下へ`"
+                :aria-label="`${queueIndex + 1} 曲目 ${trackTitle(entry.track)} を下へ`"
                 :disabled="queueIndex === queue.length - 1"
                 @click="player.moveQueue(queueIndex, queueIndex + 1)"
               />
@@ -223,12 +249,12 @@ onBeforeUnmount(hide);
                 color="neutral"
                 variant="ghost"
                 icon="i-lucide-x"
-                :aria-label="`${entry.track.path} を削除`"
+                :aria-label="`${queueIndex + 1} 曲目 ${trackTitle(entry.track)} を削除`"
                 @click="player.removeFromQueue(entry.id)"
               />
             </li>
           </ol>
-        </details>
+        </ActionPanel>
       </div>
     </div>
   </dialog>
