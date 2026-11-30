@@ -1,9 +1,11 @@
 <script setup vapor lang="ts">
+import UButton from "@nuxt/ui/components/Button.vue";
+import UIcon from "@nuxt/ui/components/Icon.vue";
 import UContainer from "@nuxt/ui/components/Container.vue";
 import { storeToRefs } from "pinia";
 import { useLibraryStore } from "../stores/library";
 
-defineProps<{ settingsOpen?: boolean }>();
+defineProps<{ settingsOpen?: boolean; showPicker: boolean }>();
 const emit = defineEmits<{ settings: [] }>();
 const library = useLibraryStore();
 const { folderName, busy } = storeToRefs(library);
@@ -11,13 +13,16 @@ const { folderName, busy } = storeToRefs(library);
 
 <template>
   <header class="border-b border-default">
-    <UContainer class="flex max-w-3xl items-center justify-between gap-2 py-4">
-      <h1 class="flex items-center gap-2 text-lg font-semibold">
-        <UIcon name="i-lucide-music-2" aria-hidden="true" />
+    <UContainer class="flex max-w-none items-center justify-between gap-2 py-4">
+      <h1 class="flex items-center gap-2 text-xl font-semibold tracking-tight">
+        <UIcon name="i-lucide-music-2" class="text-primary" aria-hidden="true" />
         offtone
       </h1>
       <div class="flex min-w-0 items-center gap-2">
         <UButton
+          v-if="showPicker"
+          color="neutral"
+          variant="ghost"
           icon="i-lucide-folder-open"
           class="min-h-11"
           :disabled="!library.supported || busy"

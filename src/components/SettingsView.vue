@@ -1,4 +1,5 @@
 <script setup vapor lang="ts">
+import DiagnosticsPanel from "./DiagnosticsPanel.vue";
 import UContainer from "@nuxt/ui/components/Container.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
 import { onMounted, ref } from "vue";
@@ -55,7 +56,7 @@ onMounted(() => heading.value?.focus());
         class="min-h-11"
         @click="emit('back')"
       >
-        ライブラリに戻る
+        戻る
       </UButton>
       <h2
         id="settings-title"
@@ -165,5 +166,6 @@ onMounted(() => heading.value?.focus());
         </label>
       </fieldset>
     </section>
+    <DiagnosticsPanel />
   </UContainer>
 </template>

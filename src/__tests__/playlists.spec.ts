@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { createApp, h, nextTick, vaporInteropPlugin } from "vue";
+import { createApp, nextTick, vaporInteropPlugin } from "vue";
 import { createPinia, disposePinia } from "pinia";
 import { createMemoryHistory, createRouter } from "vue-router";
 import ui from "@nuxt/ui/vue-plugin";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import MusicLibrary from "../components/MusicLibrary.vue";
+import App from "../App.vue";
+import { navigate } from "./navigation";
 import { trackId } from "../lib/catalog";
 import { addFavorite } from "../lib/favorites";
 import { scanDirectory, type MusicDirectory, type Track } from "../lib/library";
@@ -12,6 +13,7 @@ import * as historyDatabase from "../lib/play-history";
 import * as database from "../lib/playlists";
 import { saveDirectory } from "../lib/storage";
 import { useLibraryStore } from "../stores/library";
+import { usePlayHistoryStore } from "../stores/play-history";
 import { usePlayerStore } from "../stores/player";
 import { usePlaylistsStore } from "../stores/playlists";
 
@@ -67,7 +69,7 @@ async function selectRoot(id: string, tracks: Track[]) {
 }
 
 function mountLibrary() {
-  app = createApp({ render: () => h(MusicLibrary, { folderPath: "" }) })
+  app = createApp(App)
     .use(vaporInteropPlugin)
     .use(pinia)
     .use(createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: {} }] }))
@@ -77,7 +79,7 @@ function mountLibrary() {
 
 function button(text: string, scope: ParentNode = root) {
   const target = [...scope.querySelectorAll("button")].find(
-    (item) => item.textContent?.trim() === text,
+    (item) => !item.closest("[hidden]") && item.textContent?.trim() === text,
   );
   if (!target) throw new Error(`Missing button: ${text}`);
   return target;
@@ -155,10 +157,11 @@ describe("playlists", () => {
     mountLibrary();
     await nextTick();
 
-    button("プレイリスト").click();
+    await navigate(root, "プレイリスト");
     await nextTick();
     expect(root.textContent).toContain("プレイリストがありません。");
-    button("新しいプレイリスト").click();
+    await vi.waitFor(() => expect(button("作成").disabled).toBe(false));
+    button("作成").click();
     await nextTick();
     enterName(" 　");
     button("作成").click();
@@ -168,19 +171,20 @@ describe("playlists", () => {
     enterName("  Mix  ");
     button("作成").click();
     await vi.waitFor(() => button("Mix").click());
-    await vi.waitFor(() => expect(button("プレイリストを再生").disabled).toBe(true));
+    await vi.waitFor(() => expect(button("すべて再生").disabled).toBe(true));
     expect(root.textContent).toContain("曲が入っていません。");
     button("名前を変更").click();
     await nextTick();
     enterName("Evening");
     button("保存").click();
     await vi.waitFor(() =>
-      expect(root.querySelector("#library-playlists h3")?.textContent).toBe("Evening"),
+      expect(root.querySelector("#playlists h2")?.textContent).toBe("Evening"),
     );
 
     await player.playAt(0);
     const { currentId, queue } = player;
-    button("プレイリスト").click();
+    const destination = playlists.selected!.id;
+    await navigate(root, "ライブラリ");
     await nextTick();
     for (const [title, create] of [
       ["a", true],
@@ -210,7 +214,7 @@ describe("playlists", () => {
         expect(playlists.playlists.some(({ name }) => name === "From menu")).toBe(true);
       }
       const select = dialog.querySelector("select")!;
-      select.value = playlists.selected!.id;
+      select.value = destination;
       select.dispatchEvent(new Event("change"));
       await nextTick();
       button("追加", dialog).click();
@@ -220,8 +224,10 @@ describe("playlists", () => {
     expect(player.queue).toBe(queue);
     expect(player).toMatchObject({ currentId, playing: true });
 
-    button("プレイリスト").click();
+    await navigate(root, "プレイリスト");
     await nextTick();
+    button("Evening").click();
+    await vi.waitFor(() => expect(playlists.selected?.name).toBe("Evening"));
     const [first, duplicate, last] = playlists.items.map(({ id }) => id);
     root.querySelector<HTMLButtonElement>('[aria-label="2 曲目を下へ移動"]')!.click();
     await vi.waitFor(() => {
@@ -235,13 +241,13 @@ describe("playlists", () => {
     ).toEqual([last, duplicate]);
     expect(player.queue).toBe(queue);
 
-    button("プレイリストを削除").click();
+    button("削除").click();
     await nextTick();
     expect(button("キャンセル")).toBe(document.activeElement);
     button("キャンセル").click();
     await nextTick();
     expect(playlists.selected?.name).toBe("Evening");
-    button("プレイリストを削除").click();
+    button("削除").click();
     await nextTick();
     button("削除する").click();
     await vi.waitFor(() => expect(playlists.selected).toBeUndefined());
@@ -253,24 +259,237 @@ describe("playlists", () => {
   it("keeps favorites and playlists accessible when the registered library has no tracks", async () => {
     mountLibrary();
     await nextTick();
-    const browser = root.querySelector<HTMLElement>('section[aria-label="ライブラリの閲覧"]')!;
-    expect(browser.style.display).toBe("none");
     await selectRoot(firstRoot, []);
-    expect(browser.style.display).not.toBe("none");
-    root.querySelector<HTMLButtonElement>("#library-tab-favorites")!.click();
-    await vi.waitFor(() => expect(browser.textContent).toContain("お気に入りはまだありません。"));
-
-    button("プレイリスト").click();
-    await nextTick();
-    expect(browser.style.display).toBe("none");
-    expect(root.querySelector("#library-playlists")?.textContent).toContain(
-      "プレイリストがありません。",
-    );
-    button("プレイリスト").click();
-    await nextTick();
-    expect(browser.style.display).not.toBe("none");
+    button("お気に入り").click();
+    await vi.waitFor(() => expect(root.textContent).toContain("お気に入りはまだありません。"));
+    await navigate(root, "プレイリスト");
+    expect(root.querySelector("#playlists")?.textContent).toContain("プレイリストがありません。");
+    expect(button("作成").disabled).toBe(false);
+    await navigate(root, "ライブラリ");
+    expect(root.querySelectorAll('[role="tab"]')).toHaveLength(4);
   });
 
+  it("shows bounded home previews and finds older albums beyond the first 100 songs", async () => {
+    const tracks = Array.from({ length: 108 }, (_, i) => ({
+      ...song(`song-${i}.mp3`),
+      metadata: { album: i < 101 ? "First" : `Album ${i}` },
+    }));
+    for (const [i, track] of tracks.entries()) {
+      await historyDatabase.recordPlay(firstRoot, {
+        id: track.path,
+        trackId: trackId(firstRoot, track.path),
+        playedAt: 200 - i,
+        attempt: await historyDatabase.beginPlayAttempt(firstRoot),
+      });
+    }
+    for (let i = 0; i < 5; i++) await database.createPlaylist(firstRoot, `Mix ${i}`);
+    await selectRoot(firstRoot, tracks);
+    mountLibrary();
+    const covers = () =>
+      [...root.querySelectorAll("[data-library-group]")].map(
+        (el) => JSON.parse(el.getAttribute("data-library-group")!)[0],
+      );
+    await vi.waitFor(() =>
+      expect(covers()).toEqual([
+        "First",
+        "Album 101",
+        "Album 102",
+        "Album 103",
+        "Album 104",
+        "Album 105",
+      ]),
+    );
+    const lists = root.querySelectorAll('[aria-label="曲一覧"]');
+    expect([...lists].map((list) => list.children.length)).toEqual([5, 5]);
+    expect(root.querySelectorAll('[data-home-link^="playlist-"]')).toHaveLength(4);
+    const load = vi.spyOn(historyDatabase, "listPlayStats");
+    button("最近聴いた曲").click();
+    await vi.waitFor(() =>
+      expect(root.querySelector('[aria-label="曲一覧"]')?.children).toHaveLength(100),
+    );
+    expect(load).not.toHaveBeenCalled();
+    button("ホームに戻る").click();
+    await nextTick();
+    root.querySelector<HTMLButtonElement>('[data-home-link="all-albums"]')!.click();
+    await vi.waitFor(() => expect(covers()).toHaveLength(8));
+  });
+
+  it("restores focus to the home album card after Back through the library album list", async () => {
+    const path = "album.mp3";
+    await historyDatabase.recordPlay(firstRoot, {
+      id: path,
+      trackId: trackId(firstRoot, path),
+      playedAt: 1,
+      attempt: await historyDatabase.beginPlayAttempt(firstRoot),
+    });
+    await selectRoot(firstRoot, [{ ...song(path), metadata: { album: "Record" } }]);
+    mountLibrary();
+    const card = () => root.querySelector<HTMLButtonElement>("[data-home-link^='album-']")!;
+    await vi.waitFor(() => expect(card()).toBeTruthy());
+    card().focus();
+    card().click();
+    await vi.waitFor(() => expect(button("一覧に戻る")).toBeTruthy());
+    window.history.back();
+    await vi.waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-library-group")).toBe(
+        JSON.stringify(["Record", null]),
+      ),
+    );
+    window.history.back();
+    await vi.waitFor(() => expect(document.activeElement).toBe(card()));
+  });
+
+  it("keeps the history menu, draft and focus through a same-root refresh", async () => {
+    const history = usePlayHistoryStore(pinia);
+    await selectRoot(firstRoot, [song("a.mp3"), song("b.mp3")]);
+    history.beginAttempt(firstRoot, player.tracks[0]!)!();
+    await history.flush();
+    mountLibrary();
+    button("最近聴いた曲").click();
+    const trigger = await vi.waitFor(() => {
+      const item = root.querySelector<HTMLButtonElement>('[aria-label="「a」の操作"]');
+      expect(item).toBeTruthy();
+      return item!;
+    });
+    trigger.click();
+    await nextTick();
+    const dialog = root.querySelector("dialog")!;
+    button("プレイリストに追加", dialog).click();
+    await vi.waitFor(() => button("新しいプレイリスト", dialog).click());
+    await nextTick();
+    enterName("Draft", dialog);
+    const input = dialog.querySelector("input")!;
+    input.focus();
+
+    const read = historyDatabase.listPlayStats;
+    const gate = deferred<historyDatabase.PlayStats[]>();
+    const load = vi.spyOn(historyDatabase, "listPlayStats").mockReturnValueOnce(gate.promise);
+    history.beginAttempt(firstRoot, player.tracks[1]!)!();
+    await history.flush();
+    await vi.waitFor(() => expect(load).toHaveBeenCalled());
+    expect(root.querySelector("dialog[open]")).toBe(dialog);
+    expect(document.activeElement).toBe(input);
+    gate.resolve(await read(firstRoot, "recent"));
+    await vi.waitFor(() => expect(root.querySelector('[aria-label="「b」の操作"]')).toBeTruthy());
+    expect(root.querySelector("dialog[open]")).toBe(dialog);
+    expect(input.value).toBe("Draft");
+    expect(document.activeElement).toBe(input);
+    window.history.back();
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it.each(["root", "permission", "clear"] as const)(
+    "discards visible and in-flight history on %s",
+    async (reason) => {
+      const history = usePlayHistoryStore(pinia);
+      await selectRoot(firstRoot, [song("old.mp3")]);
+      const track = player.tracks[0]!;
+      history.beginAttempt(firstRoot, track)!();
+      await history.flush();
+      mountLibrary();
+      button("最近聴いた曲").click();
+      const rows = () => root.querySelector('[aria-label="曲一覧"]');
+      await vi.waitFor(() => expect(rows()).toBeTruthy());
+      const old = await historyDatabase.listPlayStats(firstRoot);
+      const gate = deferred<historyDatabase.PlayStats[]>();
+      const load = vi.spyOn(historyDatabase, "listPlayStats").mockReturnValueOnce(gate.promise);
+      history.beginAttempt(firstRoot, track)!();
+      await history.flush();
+      await vi.waitFor(() => expect(load).toHaveBeenCalled());
+      expect(rows()).toBeTruthy();
+      if (reason === "root") {
+        await selectRoot(secondRoot, [song("new.mp3")]);
+        button("最近聴いた曲").click();
+      } else if (reason === "clear") await history.clear(firstRoot);
+      else library.needsPermission = true;
+      await nextTick();
+      expect(rows()).toBeNull();
+      gate.resolve(old);
+      await gate.promise;
+      await nextTick();
+      expect(rows()).toBeNull();
+    },
+  );
+
+  it.each([
+    ["最近聴いた曲", "recent"],
+    ["よく聴く曲", "most-played"],
+  ] as const)(
+    "prevents partial bulk playback of %s while paging and after a failed read",
+    async (label, order) => {
+      const tracks = Array.from({ length: 103 }, (_, i) => song(`song-${i}.mp3`));
+      const stats = tracks.map((track, i) => ({
+        rootId: firstRoot,
+        trackId: trackId(firstRoot, track.path),
+        playCount: 1,
+        lastPlayedAt: 200 - i,
+      }));
+      const load = vi.spyOn(historyDatabase, "listPlayStats").mockResolvedValue(stats.slice(0, 32));
+      const present = [0, 1, 2, 3, 4, 32, 99, 100];
+      await selectRoot(
+        firstRoot,
+        present.map((i) => tracks[i]!),
+      );
+      mountLibrary();
+      await vi.waitFor(() =>
+        expect(root.querySelectorAll('[aria-label="曲一覧"]')).toHaveLength(2),
+      );
+      load.mockRejectedValueOnce(new Error("storage"));
+      button(label).click();
+      await vi.waitFor(() => expect(button("再試行")).toBeTruthy());
+      const play = button("すべて再生");
+      const playList = vi.spyOn(player, "playTrackList");
+      expect(play.disabled).toBe(true);
+      play.click();
+      const gate = deferred<historyDatabase.PlayStats[]>();
+      load.mockReturnValueOnce(gate.promise);
+      button("再試行").click();
+      await vi.waitFor(() =>
+        expect(load).toHaveBeenLastCalledWith(firstRoot, order, 68, stats[31]),
+      );
+      expect(play.disabled).toBe(true);
+      play.click();
+      expect(playList).not.toHaveBeenCalled();
+      gate.resolve(stats.slice(32, 100));
+      await vi.waitFor(() => expect(play.disabled).toBe(false));
+      play.click();
+      expect(player.queue.map(({ track }) => track.id)).toEqual(
+        present.filter((i) => i < 100).map((i) => stats[i]!.trackId),
+      );
+    },
+  );
+
+  it("ignores a former root's late history query and retries a failed read on the current root", async () => {
+    const gate = deferred<historyDatabase.PlayStats[]>();
+    const original = historyDatabase.listPlayStats;
+    const load = vi.spyOn(historyDatabase, "listPlayStats");
+    load.mockImplementation((id, order, limit, after) =>
+      id === firstRoot && order === "recent" ? gate.promise : original(id, order, limit, after),
+    );
+    await selectRoot(firstRoot, [song("old.mp3")]);
+    mountLibrary();
+    await vi.waitFor(() =>
+      expect(load.mock.calls.some(([id, order]) => id === firstRoot && order === "recent")).toBe(
+        true,
+      ),
+    );
+    await selectRoot(secondRoot, [song("new.mp3")]);
+    gate.resolve([
+      { rootId: firstRoot, trackId: trackId(firstRoot, "old.mp3"), playCount: 1, lastPlayedAt: 1 },
+    ]);
+    await navigate(root, "ホーム");
+    button("最近聴いた曲").click();
+    await vi.waitFor(() => expect(root.textContent).toContain("再生履歴がありません。"));
+    expect(root.textContent).not.toContain("old.mp3");
+    await navigate(root, "ホーム");
+    load.mockRejectedValueOnce(new Error("storage"));
+    await library.refresh();
+    await vi.waitFor(() => expect(root.textContent).toContain("再生履歴を読み込めませんでした。"));
+    button("再試行").click();
+    await vi.waitFor(() =>
+      expect(root.textContent).not.toContain("再生履歴を読み込めませんでした。"),
+    );
+  });
   it("keeps favorites, playlists and history playable through the same library", async () => {
     const a = song("a.mp3");
     const b = song("b.mp3");
@@ -293,33 +512,24 @@ describe("playlists", () => {
     await selectRoot(firstRoot, [a, b]);
     mountLibrary();
 
-    root.querySelector<HTMLButtonElement>("#library-tab-favorites")!.click();
-    await vi.waitFor(() => button("お気に入りをすべて再生").click());
+    button("お気に入り").click();
+    await vi.waitFor(() => button("すべて再生").click());
     expect(player.queue.map(({ track }) => track.id)).toEqual([bId]);
 
-    button("プレイリスト").click();
+    await navigate(root, "プレイリスト");
     await vi.waitFor(() => button("Mix").click());
-    await vi.waitFor(() => expect(button("プレイリストを再生").disabled).toBe(false));
-    button("プレイリストを再生").click();
+    await vi.waitFor(() => expect(button("すべて再生").disabled).toBe(false));
+    button("すべて再生").click();
     expect(player.queue.map(({ track }) => track.id)).toEqual([bId, aId, bId]);
-    expect(root.querySelector("summary")).toBeNull();
-    button("プレイリスト").click();
+    await navigate(root, "ホーム");
+    button("最近聴いた曲").click();
     await nextTick();
-    expect(root.querySelector("#library-tab-favorites")?.getAttribute("aria-selected")).toBe(
-      "true",
-    );
-
-    const details = root.querySelector<HTMLDetailsElement>("details")!;
-    details.open = true;
-    details.dispatchEvent(new Event("toggle"));
-    await nextTick();
-    const history = details.querySelector("section");
-    expect(history?.getAttribute("aria-label")).toBe("再生履歴");
-    await vi.waitFor(() => button("この一覧を再生", details));
+    const details = root.querySelector<HTMLElement>('section[aria-label="再生履歴"]')!;
+    await vi.waitFor(() => button("すべて再生", details));
     player.setShuffle(true);
     player.setRepeat("one");
     await nextTick();
-    const playHistory = button("この一覧を再生", details);
+    const playHistory = button("すべて再生", details);
     const description = document.getElementById(playHistory.getAttribute("aria-describedby")!);
     expect(description?.textContent).toContain("現在のキューを置き換え");
     expect(description?.textContent).toContain("シャッフルを解除");
@@ -344,12 +554,14 @@ describe("playlists", () => {
       expect(details.textContent).toContain("再生履歴を削除できませんでした");
       expect(clear.disabled).toBe(false);
     });
-    expect(button("この一覧を再生", details)).toBe(playHistory);
+    expect(button("すべて再生", details)).toBe(playHistory);
     expect(player.playing).toBe(true);
     clear.click();
     await vi.waitFor(() => expect(details.textContent).toContain("再生履歴がありません。"));
     expect(details.textContent).not.toContain("再生履歴を削除できませんでした");
-    expect(button("お気に入りをすべて再生")).toBeTruthy();
+    await navigate(root, "ホーム");
+    button("お気に入り").click();
+    await vi.waitFor(() => expect(button("すべて再生")).toBeTruthy());
     expect(
       (await database.listPlaylistEntries(firstRoot, playlist.id))?.map(({ trackId }) => trackId),
     ).toEqual([bId, aId, bId]);

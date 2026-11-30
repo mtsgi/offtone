@@ -85,7 +85,9 @@ export const usePlaylistsStore = defineStore("playlists", () => {
     );
   }
 
+  let selection = 0;
   function close() {
+    selection++;
     selectedId.value = undefined;
     entries.value = [];
     error.value = "";
@@ -147,10 +149,12 @@ export const usePlaylistsStore = defineStore("playlists", () => {
   onScopeDispose(() => (active = undefined));
 
   function open(id: PlaylistId) {
+    const request = ++selection;
     return run(
       "プレイリストの曲を読み込めませんでした。一覧を更新してもう一度お試しください。",
       (rootId) => listPlaylistEntries(rootId, id),
       (result) => {
+        if (request !== selection) return;
         entries.value = result;
         selectedId.value = id;
       },
@@ -251,7 +255,7 @@ export const usePlaylistsStore = defineStore("playlists", () => {
     if (!available.value || pending.value || !selected.value) return;
     const tracks = items.value.flatMap(({ track }) => (track ? [track] : []));
     const missing = items.value.length - tracks.length;
-    if (tracks.length) void player.playPlaylist(tracks);
+    if (tracks.length) void player.playTrackList(tracks);
     return { playable: tracks.length, missing };
   }
 

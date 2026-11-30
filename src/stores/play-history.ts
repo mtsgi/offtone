@@ -11,6 +11,7 @@ import {
 
 export const usePlayHistoryStore = defineStore("play-history", () => {
   const revisions = shallowReactive(new Map<RootId, number>());
+  const clears = shallowReactive(new Map<RootId, number>());
   const errors = shallowReactive(new Map<RootId, string>());
   const clearErrors = shallowReactive(new Map<RootId, string>());
   const clearing = shallowReactive(new Set<RootId>());
@@ -82,6 +83,7 @@ export const usePlayHistoryStore = defineStore("play-history", () => {
         await clearPlayHistory(rootId);
         errors.delete(rootId);
         clearErrors.delete(rootId);
+        clears.set(rootId, (clears.get(rootId) ?? 0) + 1);
         changed(rootId);
       } catch {
         clearErrors.set(rootId, "再生履歴を削除できませんでした。もう一度お試しください。");
@@ -91,5 +93,5 @@ export const usePlayHistoryStore = defineStore("play-history", () => {
     });
   }
 
-  return { beginAttempt, clear, flush, revisions, errors, clearErrors, clearing };
+  return { beginAttempt, clear, flush, revisions, clears, errors, clearErrors, clearing };
 });

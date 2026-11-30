@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createApp, h, nextTick, ref, vaporInteropPlugin } from "vue";
+import { tab } from "./navigation";
+import type { LibraryPage } from "../lib/view-history";
 import { createPinia } from "pinia";
 import { IDBFactory } from "fake-indexeddb";
 import { createMemoryHistory, createRouter } from "vue-router";
@@ -22,7 +24,7 @@ let settings: ReturnType<typeof useSettingsStore>;
 let audio: HTMLAudioElement;
 let created: ReturnType<typeof vi.fn>;
 let directory: ReturnType<typeof ref<MusicDirectory | undefined>>;
-let folderPath: ReturnType<typeof ref<string>>;
+let page: ReturnType<typeof ref<LibraryPage>>;
 const tick = async () => {
   await nextTick();
   await Promise.resolve();
@@ -93,14 +95,14 @@ beforeEach(async () => {
     track("three.mp3", "Third", "Two"),
   ]);
   directory = ref({ name: "one" } as MusicDirectory);
-  folderPath = ref("");
+  page = ref({ screen: "library", tab: "tracks" });
   app = createApp({
     setup: () => () =>
       h(LibraryBrowser, {
         tracks: player.tracks,
         directory: directory.value,
-        folderPath: folderPath.value,
-        onNavigateFolder: (path: string) => (folderPath.value = path),
+        page: page.value!,
+        onNavigate: (next: LibraryPage) => (page.value = next),
       }),
   })
     .use(vaporInteropPlugin)
@@ -172,7 +174,7 @@ describe("library browser", () => {
     selected.metadata!.albumArtist = "Album Artist";
     const read = vi.spyOn(selected.handle, "getFile");
     player.setTracks([track("B/other.mp3", "Other", "Album"), selected]);
-    root.querySelector<HTMLButtonElement>("#library-tab-folders")!.click();
+    tab(root, "フォルダー").focus();
     await tick();
     root.querySelector<HTMLButtonElement>('[data-folder-path="A"]')!.click();
     await tick();
@@ -197,7 +199,7 @@ describe("library browser", () => {
     expect(cancel.defaultPrevented).toBe(true);
     expect(dialog.open).toBe(false);
     expect(document.activeElement).toBe(menu);
-    expect(folderPath.value).toBe("A");
+    expect(page.value?.folder ?? "").toBe("A");
     expect(player.currentId).toBeNull();
     expect(read).not.toHaveBeenCalled();
   });
@@ -245,8 +247,10 @@ describe("library browser", () => {
       [...root.querySelectorAll('[aria-label="曲一覧"] li .min-w-0 > .font-medium')].map(
         (item) => item.textContent,
       );
-    const folderTab = root.querySelector<HTMLButtonElement>("#library-tab-folders")!;
-    const artistTab = root.querySelector<HTMLButtonElement>("#library-tab-artists")!;
+    const folderTab = tab(root, "フォルダー");
+    const artistTab = tab(root, "アーティスト");
+    artistTab.focus();
+    await tick();
     artistTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     await tick();
     expect(document.activeElement).toBe(folderTab);
@@ -274,7 +278,7 @@ describe("library browser", () => {
     expect(document.activeElement?.id).toBe("library-search");
     await settings.setSortKey("tracks", "title");
     await tick();
-    expect(folderPath.value).toBe("Vol2/同じ");
+    expect(page.value?.folder ?? "").toBe("Vol2/同じ");
     expect(titles()).toEqual(["song", "Song2", "Song10"]);
     const up = findButton("上の階層へ");
     up.focus();
@@ -284,11 +288,11 @@ describe("library browser", () => {
     folderButtons()[0]!.click();
     await tick();
 
-    artistTab.click();
+    artistTab.focus();
     await tick();
-    folderTab.click();
+    folderTab.focus();
     await tick();
-    expect(folderPath.value).toBe("");
+    expect(page.value?.folder ?? "").toBe("");
     expect(player.queue).toBe(queue);
     expect(player.order).toBe(order);
     expect(player.current).toBe(current);
@@ -315,7 +319,7 @@ describe("library browser", () => {
       track("A/second.mp3", "Second", "Album"),
     ];
     player.setTracks(music);
-    root.querySelector<HTMLButtonElement>("#library-tab-folders")!.click();
+    tab(root, "フォルダー").focus();
     await tick();
     for (const path of ["A", "A/B", "A/B/C"]) {
       root.querySelector<HTMLButtonElement>(`[data-folder-path="${path}"]`)!.click();
@@ -323,19 +327,19 @@ describe("library browser", () => {
     }
     player.updateTrackMetadata(player.tracks[0]!, { title: "Renamed" });
     await tick();
-    expect(folderPath.value).toBe("A/B/C");
+    expect(page.value?.folder ?? "").toBe("A/B/C");
     expect(findButton("Renamed")).toBeDefined();
     player.updateTracks([...music, track("new.mp3", "New", "Album")]);
     await tick();
-    expect(folderPath.value).toBe("A/B/C");
+    expect(page.value?.folder ?? "").toBe("A/B/C");
     player.updateTracks(music.slice(1));
     await tick();
-    expect(folderPath.value).toBe("A");
+    expect(page.value?.folder ?? "").toBe("A");
     expect(root.querySelector('[aria-current="location"]')?.textContent).toBe("A");
     expect(findButton("Second")).toBeDefined();
     player.updateTracks([]);
     await tick();
-    expect(folderPath.value).toBe("");
+    expect(page.value?.folder ?? "").toBe("");
   });
 
   it.each([
@@ -367,7 +371,7 @@ describe("library browser", () => {
       const { current, queue, order, currentId } = player;
       const source = audio.src;
 
-      root.querySelector<HTMLButtonElement>("#library-tab-albums")!.click();
+      tab(root, "アルバム").focus();
       await tick();
       expect(root.querySelectorAll("[data-library-group]")).toHaveLength(2);
       findButton("Record").click();
@@ -412,7 +416,7 @@ describe("library browser", () => {
       expect(player.order).toBe(order);
       expect(player.repeat).toBe(repeat);
 
-      const playAlbum = findButton("アルバムを再生");
+      const playAlbum = findButton("すべて再生");
       const description = document.getElementById(playAlbum.getAttribute("aria-describedby")!);
       expect(description?.textContent).toContain("現在のキューを置き換え、アルバム全 4 曲");
       expect(description?.textContent).toContain("シャッフルを解除します");
@@ -476,7 +480,7 @@ describe("library browser", () => {
       expect(root.querySelector('[aria-current="true"]')?.textContent).toContain("Song10");
       await saveTrackSort;
 
-      findButton("アルバム").click();
+      tab(root, "アルバム").focus();
       await tick();
       expect(groups()).toEqual(["Record10", "Record2"]);
       void settings.setSortKey("albums", "album");
@@ -490,7 +494,7 @@ describe("library browser", () => {
       expect(root.querySelector("#library-panel h2")?.textContent).toBe("Record10");
       expect(titles()).toEqual(["Song10", "Song2"]);
 
-      findButton("アーティスト").click();
+      tab(root, "アーティスト").focus();
       await tick();
       expect(groups()).toEqual(["Artist10", "Artist2"]);
       void settings.setSortKey("artists", "artist");
@@ -503,8 +507,8 @@ describe("library browser", () => {
       expect(root.querySelector("#library-panel h2")?.textContent).toBe("Artist10");
       expect(titles()).toEqual(["Song2", "Song10"]);
       expect(root.querySelector<HTMLInputElement>("#library-search")?.value).toBe("Song");
-      expect(root.querySelector('[role="tab"][aria-selected="true"]')?.id).toBe(
-        "library-tab-artists",
+      expect(root.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(
+        "アーティスト",
       );
       expect(player.tracks).toBe(tracks);
       expect(player.queue).toBe(queue);
@@ -534,7 +538,7 @@ describe("library browser", () => {
         track("winter/three.mp3", "Third", "冬"),
       ]);
       await useSettingsStore().setAlbumGrouping(mode);
-      findButton("アーティスト").click();
+      tab(root, "アーティスト").focus();
       await filterLibrary("春");
       expect(findButton("Artist").textContent).toContain("1 アルバム · 2 曲");
       findButton("Artist").click();
@@ -589,7 +593,7 @@ describe("library browser", () => {
       }
       player.setTracks(tracks);
       await useSettingsStore().setAlbumGrouping(mode);
-      findButton("アーティスト").click();
+      tab(root, "アーティスト").focus();
       await tick();
       findButton(name).click();
       await filterLibrary("Spring A");
@@ -616,7 +620,7 @@ describe("library browser", () => {
     ];
     for (const item of tracks) item.metadata = undefined;
     player.setTracks(tracks);
-    findButton("アルバム").click();
+    tab(root, "アルバム").focus();
     await tick();
     expect(root.querySelectorAll("[data-library-group]")).toHaveLength(1);
     expect(root.textContent).not.toContain("ファイル:"); // Default metadata display is unchanged.
@@ -642,7 +646,7 @@ describe("library browser", () => {
     expect(root.querySelectorAll("[data-library-group]")).toHaveLength(1);
     expect(root.querySelector("[data-library-group]")?.textContent).toContain("nested/song.flac");
     await filterLibrary("");
-    findButton("アーティスト").click();
+    tab(root, "アーティスト").focus();
     await tick();
     findButton("不明なアーティスト").click();
     await tick();
@@ -656,7 +660,7 @@ describe("library browser", () => {
     expect(root.querySelector('[aria-label="関連アルバム"]')?.textContent).not.toContain(
       "Restored",
     );
-    findButton("アルバム").click();
+    tab(root, "アルバム").focus();
     await tick();
     expect(findButton("Restored").textContent).not.toContain("ファイル:");
   });
@@ -674,7 +678,7 @@ describe("library browser", () => {
     const order = player.order;
     const current = player.current;
     const reset = vi.spyOn(player, "setTracks");
-    findButton("アルバム").click();
+    tab(root, "アルバム").focus();
     await tick();
     expect(root.querySelectorAll("[data-library-group]")).toHaveLength(3);
     findButton("Two").click();
@@ -704,7 +708,7 @@ describe("library browser", () => {
     expect(player.order).toBe(order);
     search.value = "";
     search.dispatchEvent(new Event("input"));
-    findButton("アーティスト").click();
+    tab(root, "アーティスト").focus();
     await tick();
     findButton("Artist").click();
     await tick();
@@ -733,7 +737,7 @@ describe("library browser", () => {
       search.dispatchEvent(new Event("input"));
       await tick();
     };
-    findButton("アルバム").click();
+    tab(root, "アルバム").focus();
     await tick();
     findButton("Two").click();
     await tick();
@@ -746,7 +750,7 @@ describe("library browser", () => {
     await filter("");
     expect(count()).toContain("2 曲");
 
-    findButton("アーティスト").click();
+    tab(root, "アーティスト").focus();
     await tick();
     findButton("Artist").click();
     await tick();
@@ -779,7 +783,7 @@ describe("library browser", () => {
     search.value = "";
     search.dispatchEvent(new Event("input"));
     await tick();
-    findButton("アルバム").click();
+    tab(root, "アルバム").focus();
     await tick();
     const opener = findButton("Two");
     opener.focus();
@@ -792,7 +796,7 @@ describe("library browser", () => {
     findButton("一覧に戻る").click();
     await tick();
     expect(document.activeElement).toBe(findButton("Two"));
-    findButton("アーティスト").click();
+    tab(root, "アーティスト").focus();
     await tick();
     findButton("Artist").click();
     await tick();
@@ -800,7 +804,7 @@ describe("library browser", () => {
     expect(root.textContent).toContain("Third");
   });
   it("returns safely when metadata changes or a folder changes", async () => {
-    findButton("アルバム").click();
+    tab(root, "アルバム").focus();
     await tick();
     findButton("One").click();
     await tick();
@@ -812,6 +816,7 @@ describe("library browser", () => {
     expect(player.queue).toBe(queue);
     findButton("Two").click();
     await tick();
+    page.value = { screen: "library", tab: "tracks" };
     directory.value = { name: "two" } as MusicDirectory;
     await tick();
     expect(root.textContent).not.toContain("一覧に戻る");

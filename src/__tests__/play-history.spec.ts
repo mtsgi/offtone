@@ -163,3 +163,15 @@ it("preserves history and attempts before and during a failed clear", async () =
   expect(history.clearErrors.get(root)).toBeUndefined();
   expect(await listPlayHistory(root)).toEqual([]);
 });
+
+it.each(["recent", "most-played"] as const)(
+  "continues the %s index across equal keys without losing rows",
+  async (order) => {
+    for (const name of ["a", "b", "c", "d"]) await record(root, name, trackId(root, name), 10);
+    await record(root, "later", trackId(root, "a"), 12);
+    const first = await listPlayStats(root, order, 2);
+    const next = await listPlayStats(root, order, 2, first[1]);
+    expect([...first, ...next]).toEqual(await listPlayStats(root, order));
+    expect(await listPlayStats(root, order, 2, next[1])).toEqual([]);
+  },
+);

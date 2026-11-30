@@ -15,6 +15,7 @@
 
 :root:not(.dark) {
   --ui-primary: var(--ui-color-primary-700);
+  --ui-error: var(--ui-color-error-700);
 }
 
 :root.dark {
@@ -22,12 +23,8 @@
 }
 
 .mini-player {
-  position: sticky;
-  z-index: 10;
-  bottom: 0;
   border-top: 1px solid var(--ui-border);
   background: var(--ui-bg);
-  padding-bottom: env(safe-area-inset-bottom);
 }
 .mini-player-inner {
   display: flex;
@@ -152,7 +149,7 @@
   margin: 0.5rem 0;
 }
 .transport-controls button,
-.mini-player-inner > button {
+.mini-player-inner > button:not(.mini-player-track) {
   min-width: 44px;
   min-height: 44px;
   justify-content: center;
@@ -190,20 +187,6 @@
 .now-playing:has(details[open]) .now-playing-art {
   width: min(45vw, 12rem);
   height: auto;
-}
-@media (min-width: 48rem) {
-  .now-playing {
-    inset: 5dvh auto;
-    width: min(34rem, 90vw);
-    height: 90dvh;
-    max-height: 90dvh;
-    margin: auto;
-    border-radius: 1rem;
-  }
-  .now-playing-content {
-    height: 90dvh;
-    min-height: 100%;
-  }
 }
 @media (max-height: 480px) {
   .now-playing-content {

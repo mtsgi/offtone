@@ -135,7 +135,7 @@ onBeforeUnmount(closeMenu);
         </span>
         <span class="min-w-0 flex-1">
           <span class="block truncate font-medium">{{ trackTitle(track) }}</span>
-          <span class="block truncate text-xs text-muted">{{
+          <span class="block truncate text-xs text-toned">{{
             [
               trackArtist(track),
               track.metadata?.album,
@@ -144,7 +144,7 @@ onBeforeUnmount(closeMenu);
               .filter(Boolean)
               .join(" · ")
           }}</span>
-          <span v-if="slots['track-detail']" class="block text-xs text-muted">
+          <span v-if="slots['track-detail']" class="block text-xs text-toned">
             <slot name="track-detail" :track="track" />
           </span>
         </span>

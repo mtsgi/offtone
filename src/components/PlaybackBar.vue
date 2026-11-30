@@ -9,7 +9,8 @@ import ArtworkImage from "./ArtworkImage.vue";
 
 const emit = defineEmits<{ open: [] }>();
 const player = usePlayerStore();
-const { current, currentTime, duration, playing, queue } = storeToRefs(player);
+const { current, currentTime, duration, playing, queue, currentId, order, repeat } =
+  storeToRefs(player);
 const progress = computed(() =>
   duration.value ? Math.min(100, (currentTime.value / duration.value) * 100) : 0,
 );
@@ -33,15 +34,7 @@ const progress = computed(() =>
       <span :style="{ width: `${progress}%` }" />
     </div>
     <div class="mini-player-inner">
-      <button
-        type="button"
-        class="mini-player-track"
-        aria-label="再生中の画面を開く"
-        :aria-describedby="
-          current?.metadata?.artist ? 'mini-player-title mini-player-artist' : 'mini-player-title'
-        "
-        @click="emit('open')"
-      >
+      <button type="button" class="mini-player-track" @click="emit('open')">
         <span class="artwork mini-artwork" aria-hidden="true">
           <UIcon name="i-lucide-music-2" class="text-muted" />
           <ArtworkImage :src="current?.artworkUrl" />
@@ -52,11 +45,7 @@ const progress = computed(() =>
             class="block truncate text-sm font-semibold"
             aria-live="polite"
             aria-atomic="true"
-            >{{
-              current
-                ? current.metadata?.title || current.name.replace(/\.[^.]+$/, "")
-                : "曲が選択されていません"
-            }}</span
+            >{{ current?.metadata?.title || current?.name.replace(/\.[^.]+$/, "") }}</span
           >
           <span
             v-if="current?.metadata?.artist"
@@ -65,6 +54,7 @@ const progress = computed(() =>
             >{{ current.metadata.artist }}</span
           >
         </span>
+        <span class="sr-only">再生中の画面を開く</span>
       </button>
       <UButton
         size="lg"
@@ -74,6 +64,17 @@ const progress = computed(() =>
         :aria-label="playing ? '一時停止' : '再生'"
         :disabled="!queue.length"
         @click="player.toggle"
+      />
+      <UButton
+        size="lg"
+        color="neutral"
+        variant="ghost"
+        icon="i-lucide-skip-forward"
+        aria-label="次の曲"
+        :disabled="
+          currentId === null || (repeat !== 'all' && order.indexOf(currentId) >= order.length - 1)
+        "
+        @click="player.next"
       />
     </div>
   </footer>

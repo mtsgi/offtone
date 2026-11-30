@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { createViewHistory } from "../lib/view-history";
+import { createViewHistory, homeView } from "../lib/view-history";
 
 function setup(initial: Record<string, unknown> = { existing: 1 }) {
-  const entries = [initial];
+  const entries = [{ outside: true }, initial];
   const listeners = new Set<EventListener>();
-  let index = 0;
+  let index = 1;
   let pending = false;
   const back = vi.fn(() => {
     pending = true;
@@ -14,6 +14,9 @@ function setup(initial: Record<string, unknown> = { existing: 1 }) {
   });
   const browser = {
     history: {
+      get length() {
+        return entries.length;
+      },
       get state() {
         return entries[index];
       },
@@ -49,142 +52,130 @@ function setup(initial: Record<string, unknown> = { existing: 1 }) {
   };
 }
 
-describe("settings and Now Playing history", () => {
-  it("handles library → settings → Now Playing → settings → library with Android Back", () => {
+describe("view history", () => {
+  it("reuses the main entry and backs through overlays, folders and home", () => {
     const h = setup();
+    for (let i = 0; i < 10; i++) {
+      h.controller.showPage({ screen: "playlists" });
+      h.controller.showPage({ screen: "library", tab: "folders" });
+    }
+    expect(h.entries).toHaveLength(3);
+    h.controller.showPage({ screen: "library", tab: "folders", folder: "A/B" });
     h.controller.openSettings();
     h.controller.openNowPlaying();
-    expect(h.entries).toHaveLength(3);
-    expect(h.changed.mock.lastCall?.[0]).toEqual({ settings: true, nowPlaying: true, folder: "" });
     h.pop();
-    expect(h.changed.mock.lastCall?.[0]).toEqual({ settings: true, nowPlaying: false, folder: "" });
+    expect(h.changed.mock.lastCall?.[0]).toMatchObject({ settings: true, nowPlaying: false });
     h.pop();
-    expect(h.changed.mock.lastCall?.[0]).toEqual({
-      settings: false,
-      nowPlaying: false,
-      folder: "",
-    });
+    expect(h.changed.mock.lastCall?.[0].page.folder).toBe("A/B");
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0].page.folder).toBe("A");
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0].page).toEqual({ screen: "library", tab: "folders" });
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0]).toEqual(homeView);
     expect(h.browser.history.state).toEqual({ existing: 1 });
     expect(h.back).not.toHaveBeenCalled();
   });
-  it("allows repeated explicit close/open cycles without duplicate entries or racing Back", () => {
+  it("constructs the correct parent for direct links and track menus", () => {
     const h = setup();
-    for (let i = 0; i < 3; i++) {
-      h.controller.openSettings();
-      h.controller.openSettings();
-      h.controller.openNowPlaying();
-      h.controller.closeSettings(); // the overlay owns the top entry
-      h.controller.closeNowPlaying();
-      h.controller.closeNowPlaying();
-      h.controller.openNowPlaying(); // ignored while history.back is pending
-      expect(h.isPending()).toBe(true);
-      h.pop();
-      expect(h.changed.mock.lastCall?.[0]).toEqual({
-        settings: true,
-        nowPlaying: false,
-        folder: "",
-      });
-      h.controller.closeSettings();
-      h.controller.closeSettings();
-      h.controller.openSettings();
-      h.pop();
-      expect(h.browser.history.state).toEqual({ existing: 1 });
-    }
-    expect(h.back).toHaveBeenCalledTimes(6);
-  });
-  it("handles Now Playing directly from the library and ignores stale forward entries", () => {
-    const h = setup();
-    h.controller.openNowPlaying();
-    h.controller.openSettings();
-    expect(h.entries).toHaveLength(2);
+    h.controller.showPage({ screen: "home", detail: "recent" });
+    h.controller.showPage({ screen: "playlists", id: "mix" });
+    h.controller.openTrackActions();
+    expect(h.controller.openTrackActions()).toBe(false);
     h.pop();
-    expect(h.changed.mock.lastCall?.[0]).toEqual({
-      settings: false,
-      nowPlaying: false,
-      folder: "",
-    });
+    expect(h.changed.mock.lastCall?.[0].page).toEqual({ screen: "playlists", id: "mix" });
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0].page).toEqual({ screen: "playlists" });
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0]).toEqual(homeView);
+  });
+  it("discards obsolete ancestors under settings and ignores abandoned forward entries", () => {
+    const h = setup();
+    h.controller.showPage({ screen: "library", tab: "folders", folder: "A/B" });
+    h.controller.openSettings();
+    h.controller.replacePage({ screen: "library", tab: "tracks" });
+    expect(h.go).toHaveBeenCalledWith(-2);
+    h.pop(-2);
+    expect(h.changed.mock.lastCall?.[0]).toMatchObject({ settings: true, page: { tab: "tracks" } });
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0].page).toEqual({ screen: "library", tab: "tracks" });
+    h.pop();
     h.pop(1);
+    expect(h.changed.mock.lastCall?.[0]).toEqual(homeView);
+    expect(h.back).toHaveBeenCalledOnce();
+  });
+  it("returns to the original Home entry on reload, so one Android Back leaves the app", () => {
+    const h = setup();
+    h.controller.showPage({ screen: "library", tab: "folders", folder: "A/B" });
+    h.controller.openSettings();
+    h.controller.openNowPlaying();
+    // A real document reload drops event listeners without unmounting the Vue app.
+    h.listeners.clear();
+
+    const changed = vi.fn();
+    createViewHistory(h.browser, changed);
+    expect(h.go).toHaveBeenCalledExactlyOnceWith(-5);
+    h.pop(-5);
     expect(h.browser.history.state).toEqual({ existing: 1 });
-    expect(h.changed).toHaveBeenCalledTimes(2);
+
+    // Forward into the old document's stack must not resurrect its screens.
+    h.pop(1);
+    expect(h.go).toHaveBeenLastCalledWith(-1);
+    h.pop(-1);
+    h.pop();
+    expect(h.browser.history.state).toEqual({ outside: true });
+    expect(changed.mock.calls.flat()).not.toContainEqual(
+      expect.objectContaining({ settings: true }),
+    );
+  });
+
+  it("queues navigation during reload recovery on top of the original Home entry", () => {
+    const h = setup();
+    h.controller.showPage({ screen: "playlists", id: "mix" });
+    h.controller.dispose();
+    const changed = vi.fn();
+    const current = createViewHistory(h.browser, changed);
+    current.showPage({ screen: "home", detail: "favorites" });
+    expect(h.go).toHaveBeenCalledExactlyOnceWith(-2);
+    h.pop(-2);
+    expect(h.browser.history.state.__offtoneView).toMatchObject({ depth: 1 });
+    h.pop();
+    expect(changed.mock.lastCall?.[0]).toEqual(homeView);
+    h.pop();
+    expect(h.browser.history.state).toEqual({ outside: true });
+  });
+
+  it("recovers a restored tab whose oldest app ancestors have been pruned", () => {
+    const h = setup();
+    h.controller.showPage({ screen: "library", tab: "folders", folder: "A/B" });
+    h.controller.openSettings();
+    h.listeners.clear();
+    // Only the current entry and its parent were restored for this origin.
+    let index = 1;
+    Object.defineProperty(h.browser, "navigation", {
+      value: {
+        get currentEntry() {
+          return { index };
+        },
+      },
+    });
+    createViewHistory(h.browser, vi.fn());
+    expect(h.go).toHaveBeenCalledExactlyOnceWith(-1);
+    index = 0;
+    h.pop(-1);
+    expect(h.browser.history.state).toEqual({ existing: 1 });
+    expect(h.go).toHaveBeenCalledOnce();
+  });
+
+  it("cleans up unrecognized and unreachable markers without altering unrelated state", () => {
+    const h = setup({
+      existing: 2,
+      __offtoneView: { token: "old", depth: 3 },
+      __offtoneNowPlaying: "old",
+    });
+    expect(h.go).not.toHaveBeenCalled();
+    expect(h.browser.history.state).toEqual({ existing: 2 });
     h.controller.dispose();
     expect(h.listeners.size).toBe(0);
-  });
-  it("drops abandoned settings forward entries and reload markers, preserving foreign state", () => {
-    const h = setup();
-    h.controller.openSettings();
-    h.controller.openNowPlaying();
-    h.pop(-2);
-    h.pop(1);
-    expect(h.browser.history.state).toEqual({ existing: 1 });
-    const stale = setup({
-      existing: 2,
-      __offtoneView: { token: "old", id: 4 },
-      __offtoneNowPlaying: "legacy",
-    });
-    expect(stale.browser.history.state).toEqual({ existing: 2 });
-    expect(stale.changed).not.toHaveBeenCalled();
-    stale.controller.openSettings();
-    stale.controller.dispose();
-    expect(stale.browser.history.state).toEqual({ existing: 2 });
-  });
-  it("backs through overlays before folders, and jumps to an ancestor without adding entries", () => {
-    const h = setup();
-    h.controller.navigateFolder("A");
-    h.controller.navigateFolder("A/B");
-    h.controller.navigateFolder("A/B/C");
-    h.controller.openSettings();
-    h.controller.openNowPlaying();
-    h.pop();
-    expect(h.changed.mock.lastCall?.[0]).toEqual({
-      settings: true,
-      nowPlaying: false,
-      folder: "A/B/C",
-    });
-    h.pop();
-    expect(h.changed.mock.lastCall?.[0]).toEqual({
-      settings: false,
-      nowPlaying: false,
-      folder: "A/B/C",
-    });
-    h.pop();
-    expect(h.changed.mock.lastCall?.[0]).toEqual({
-      settings: false,
-      nowPlaying: false,
-      folder: "A/B",
-    });
-    h.controller.navigateFolder("");
-    expect(h.go).toHaveBeenCalledWith(-2);
-    expect(h.entries).toHaveLength(6);
-    h.pop(-2);
-    expect(h.changed.mock.lastCall?.[0]).toEqual({
-      settings: false,
-      nowPlaying: false,
-      folder: "",
-    });
-    expect(h.browser.history.state).toEqual({ existing: 1 });
-  });
-  it("discards a former root beneath settings without dismissing settings or reviving its path", () => {
-    const h = setup();
-    h.controller.navigateFolder("A");
-    h.controller.navigateFolder("A/B");
-    h.controller.openSettings();
-    h.controller.navigateFolder("");
-    expect(h.changed.mock.lastCall?.[0]).toEqual({ settings: true, nowPlaying: false, folder: "" });
-    expect(h.go).not.toHaveBeenCalled();
-    h.pop();
-    expect(h.changed.mock.lastCall?.[0]).toEqual({
-      settings: false,
-      nowPlaying: false,
-      folder: "",
-    });
-    expect(h.go).toHaveBeenCalledWith(-2);
-    h.pop(-2);
-    h.pop(1);
-    expect(h.changed.mock.lastCall?.[0]).toEqual({
-      settings: false,
-      nowPlaying: false,
-      folder: "",
-    });
-    expect(h.browser.history.state).toEqual({ existing: 1 });
   });
 });

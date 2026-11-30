@@ -1,3 +1,4 @@
+import { navigate } from "./navigation";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { createApp, nextTick, vaporInteropPlugin } from "vue";
 import { createPinia, disposePinia } from "pinia";
@@ -145,12 +146,13 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-it("shares favorite state between the track menu, Now Playing, and the favorites tab", async () => {
+it("shares favorite state between the track menu, Now Playing, and the favorites screen", async () => {
   mount();
   await openFolder();
   await vi.waitFor(() => expect(favorites.loaded).toBe(true));
   await player.playAt(0);
   const { queue, order, currentId } = player;
+  await navigate(root, "ライブラリ");
   const opener = button("「one」の操作");
   opener.focus();
   opener.click();
@@ -170,7 +172,7 @@ it("shares favorite state between the track menu, Now Playing, and the favorites
   expect(document.activeElement).toBe(opener);
   await menuClosed;
 
-  button("再生中の画面を開く").click();
+  root.querySelector<HTMLButtonElement>(".mini-player-track")!.click();
   await nextTick();
   const nowPlaying = root.querySelector<HTMLDialogElement>("dialog.now-playing")!;
   const nowPlayingToggle = button("お気に入り", nowPlaying);
@@ -181,12 +183,10 @@ it("shares favorite state between the track menu, Now Playing, and the favorites
   button("再生中の画面を閉じる", nowPlaying).click();
   await vi.waitFor(() => expect(nowPlaying.open).toBe(false));
 
-  const folderTab = root.querySelector<HTMLButtonElement>("#library-tab-folders")!;
-  folderTab.click();
-  folderTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  await navigate(root, "ホーム");
+  button("お気に入り").click();
   await nextTick();
-  expect(document.activeElement?.id).toBe("library-tab-favorites");
-  expect(document.activeElement?.getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement?.id).toBe("home-title");
   expect(root.textContent).toContain("お気に入りはまだありません。");
 });
 
@@ -196,6 +196,7 @@ it("reports load and save failures and can retry without changing the saved stat
   mount();
   await openFolder();
   await vi.waitFor(() => expect(favorites.loadError).toBe(true));
+  await navigate(root, "ライブラリ");
   button("「one」の操作").click();
   await nextTick();
   const menu = root.querySelector("dialog[open]")!;
@@ -312,14 +313,14 @@ it("plays all available favorites newest first regardless of search and persists
   expect(player.queue).toBe(queue);
   player.setShuffle(true);
   player.setRepeat("one");
-  const search = root.querySelector<HTMLInputElement>("#library-search")!;
+  const search = root.querySelector<HTMLInputElement>("#favorite-search")!;
   search.value = "one";
   search.dispatchEvent(new Event("input"));
   await nextTick();
   expect(tracksInList()).toEqual(["one"]);
   expect(root.textContent).toContain("シャッフルを解除します。");
   expect(root.textContent).toContain("1曲リピートを解除します。");
-  button("お気に入りをすべて再生").click();
+  button("すべて再生").click();
   await vi.waitFor(() => expect(player.current?.id).toBe(secondId));
   expect(player.shuffle).toBe(false);
   expect(player.repeat).toBe("off");

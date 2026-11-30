@@ -1,4 +1,5 @@
 <script setup vapor lang="ts">
+import UButton from "@nuxt/ui/components/Button.vue";
 import UContainer from "@nuxt/ui/components/Container.vue";
 import { onScopeDispose } from "vue";
 import { registerSW } from "virtual:pwa-register";
