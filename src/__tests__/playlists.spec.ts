@@ -656,10 +656,22 @@ describe("playlists", () => {
         }),
       );
     const write = vi.spyOn(database, "reorderPlaylistEntries");
+    const remove = vi.spyOn(database, "removePlaylistEntry");
+    const down = button("2 曲目を下へ移動");
+    const removeSecond = button("2 曲目をプレイリストから削除");
     pointer("pointerdown", 5);
     pointer("pointermove", 125);
+    await nextTick();
+    expect(down.disabled).toBe(true);
+    expect(removeSecond.disabled).toBe(true);
+    down.click();
+    removeSecond.click();
     pointer("pointercancel", 125);
+    await nextTick();
+    expect(down.disabled).toBe(false);
+    expect(removeSecond.disabled).toBe(false);
     expect(write).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
     pointer("pointerdown", 5);
     pointer("pointermove", 125);
     expect(write).not.toHaveBeenCalled();
@@ -708,6 +720,124 @@ describe("playlists", () => {
     ]);
     expect(playlists.summaries.get(saved.id)?.count).toBe(4);
     expect(player.queue).toBe(queue);
+  });
+
+  it("highlights the playlist occurrence that created the current queue entry across independent edits", async () => {
+    const mix = await database.createPlaylist(firstRoot, "Mix");
+    for (const path of ["a.mp3", "a.mp3", "b.mp3"])
+      await database.addPlaylistEntry(firstRoot, mix.id, trackId(firstRoot, path));
+    await selectRoot(firstRoot, [song("a.mp3"), song("b.mp3")]);
+    mountLibrary();
+    await navigate(root, "プレイリスト");
+    button("Mix").click();
+    const buttons = () => [
+      ...root.querySelectorAll<HTMLButtonElement>(
+        '[aria-label="プレイリストの曲"] li > button:first-child',
+      ),
+    ];
+    const highlighted = () =>
+      buttons().flatMap((row, index) =>
+        row.getAttribute("aria-current") === "true" ? [index] : [],
+      );
+    await vi.waitFor(() => expect(buttons()).toHaveLength(3));
+    const duplicate = playlists.items[1]!;
+    buttons()[1]!.click();
+    await vi.waitFor(() => expect(highlighted()).toEqual([1]));
+    const current = player.currentId!;
+
+    await playlists.moveEntry(duplicate.id, -1);
+    expect(highlighted()).toEqual([0]);
+    player.moveQueue(1, 2);
+    player.removeFromQueue(player.queue[0]!.id);
+    player.playNext(player.tracks[0]!);
+    await nextTick();
+    expect(player.currentId).toBe(current);
+    expect(highlighted()).toEqual([0]);
+
+    await player.playId(player.order[player.order.indexOf(current) + 1]!);
+    expect(highlighted()).toEqual([]);
+    await player.playId(current);
+    await playlists.removeEntry(duplicate.id);
+    expect(highlighted()).toEqual([]);
+
+    // A queue from another list can have the exact same track sequence.
+    await player.playTrackList(player.tracks);
+    expect(highlighted()).toEqual([]);
+  });
+
+  it("waits for a concurrent edit and its summary refresh before restoring the removed row", async () => {
+    const mix = await database.createPlaylist(firstRoot, "Mix");
+    await selectRoot(firstRoot, [song("a.mp3")]);
+    await playlists.open(mix.id);
+    const track = player.tracks[0]!;
+    const removed = (await playlists.addTrack(mix.id, track))!;
+    const neighbor = (await playlists.addTrack(mix.id, track))!;
+    const undo = playlists.undoRemoval(removed, undefined, neighbor.id);
+    await playlists.removeEntry(removed.id);
+
+    const writing = deferred<void>();
+    const refreshing = deferred<void>();
+    const add = database.addPlaylistEntry;
+    vi.spyOn(database, "addPlaylistEntry").mockImplementationOnce(async (...args) => {
+      await writing.promise;
+      return add(...args);
+    });
+    const read = database.playlistTrackIds;
+    const summary = vi
+      .spyOn(database, "playlistTrackIds")
+      .mockImplementationOnce(async (...args) => {
+        await refreshing.promise;
+        return read(...args);
+      });
+    const restore = vi.spyOn(database, "restorePlaylistEntry");
+    const edit = playlists.addTrack(mix.id, track);
+    const first = undo();
+    const second = undo();
+    expect(restore).not.toHaveBeenCalled();
+    writing.resolve();
+    try {
+      await vi.waitFor(() => expect(summary).toHaveBeenCalledOnce());
+      expect(restore).not.toHaveBeenCalled();
+    } finally {
+      refreshing.resolve();
+    }
+    const appended = await edit;
+    await Promise.all([first, second]);
+    const expected = [removed.id, neighbor.id, appended!.id];
+    expect(playlists.items.map(({ id }) => id)).toEqual(expected);
+    expect((await database.listPlaylistEntries(firstRoot, mix.id))?.map(({ id }) => id)).toEqual(
+      expected,
+    );
+    expect(playlists.summaries.get(mix.id)?.count).toBe(3);
+  });
+
+  it("discards a waiting undo when leaving and revisiting the original root", async () => {
+    const mix = await database.createPlaylist(firstRoot, "Mix");
+    await selectRoot(firstRoot, [song("a.mp3")]);
+    await playlists.open(mix.id);
+    const removed = (await playlists.addTrack(mix.id, player.tracks[0]!))!;
+    const undo = playlists.undoRemoval(removed);
+    await playlists.removeEntry(removed.id);
+    const gate = deferred<void>();
+    const rename = database.renamePlaylist;
+    vi.spyOn(database, "renamePlaylist").mockImplementationOnce(async (...args) => {
+      await gate.promise;
+      return rename(...args);
+    });
+    const restore = vi.spyOn(database, "restorePlaylistEntry");
+    const edit = playlists.rename("Renamed");
+    const waiting = undo();
+    try {
+      await selectRoot(secondRoot, []);
+      await openRoot(firstRoot, [song("a.mp3")]);
+    } finally {
+      gate.resolve();
+    }
+    await Promise.all([edit, waiting]);
+    await vi.waitFor(() => expect(playlists.pending).toBe(false));
+    expect(restore).not.toHaveBeenCalled();
+    expect(await database.listPlaylistEntries(firstRoot, mix.id)).toEqual([]);
+    expect(playlists.summaries.get(mix.id)?.count).toBe(0);
   });
 
   it("reads playlist counts and covers in bulk and resolves the first available track", async () => {

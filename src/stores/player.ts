@@ -93,12 +93,11 @@ export const usePlayerStore = defineStore("player", () => {
   const index = computed(() => state.value.index);
   const playing = computed(() => state.value.playing);
   const error = computed(() => state.value.error);
-  const current = computed(
-    () => state.value.queue.find((entry) => entry.id === state.value.currentId)?.track,
-  );
   const queue = computed(() => state.value.queue);
   const order = computed(() => state.value.order);
   const currentId = computed(() => state.value.currentId);
+  const currentEntry = computed(() => queue.value.find((entry) => entry.id === currentId.value));
+  const current = computed(() => currentEntry.value?.track);
   const shuffle = computed(() => state.value.shuffle);
   const repeat = computed(() => state.value.repeat);
   const currentTime = computed(() => state.value.currentTime);
@@ -162,6 +161,7 @@ export const usePlayerStore = defineStore("player", () => {
     playing,
     error,
     current,
+    currentEntry,
     queue,
     order,
     currentId,

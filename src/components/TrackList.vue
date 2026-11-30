@@ -27,17 +27,9 @@ const rows = computed(
       missing: entry.track ? undefined : (JSON.parse(entry.trackId)[1] as string),
     })) ?? (props.tracks ?? []).map((track) => ({ key: track.path, track, missing: undefined })),
 );
-const currentRow = computed(() => {
-  if (!props.entries) return player.current?.path;
-  const present = props.entries.filter((entry) => entry.track);
-  if (
-    player.queue.length === present.length &&
-    present.every((entry, i) => entry.track?.id === player.queue[i]?.track.id)
-  )
-    return present[player.queue.findIndex((entry) => entry.id === player.currentId)]?.id;
-  const matches = present.filter((entry) => entry.track?.id === player.current?.id);
-  return matches.length === 1 ? matches[0]?.id : undefined;
-});
+const currentRow = computed(() =>
+  props.entries ? player.currentEntry?.playlistEntryId : player.current?.path,
+);
 const desktop = useWideLayout();
 const list = useTemplateRef("list");
 const menu = useViewLayer(
@@ -60,6 +52,13 @@ function openMenu(track: Track, key: string, event: MouseEvent) {
 watch(menu.open, (open) => {
   if (!open) selected.value = undefined;
 });
+watch(
+  [rows, desktop],
+  () => {
+    if (desktop.value && selected.value && !selected.value.anchor.isConnected) menu.close();
+  },
+  { flush: "post" },
+);
 watch(
   () => player.tracks,
   () => {

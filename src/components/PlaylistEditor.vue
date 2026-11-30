@@ -9,13 +9,13 @@ import { trackTitle } from "../lib/music-catalog";
 const store = usePlaylistsStore();
 const toast = useToast();
 const list = ref<HTMLOListElement>();
-const busy = computed(() => !store.available || store.pending);
 const dragged = shallowRef<{
   id: string;
   pointer: number;
   handle: HTMLElement;
   scroller?: HTMLElement;
 }>();
+const busy = computed(() => !store.available || store.pending || !!dragged.value);
 const target = ref("");
 const moved = ref("");
 let y = 0;
@@ -25,6 +25,7 @@ function focusRow(id?: string) {
   void nextTick(() => (rows().find((row) => row.dataset.entry === id) ?? list.value)?.focus());
 }
 async function move(id: string, offset: number) {
+  if (busy.value) return;
   if (await store.moveEntry(id, offset)) {
     const index = store.items.findIndex((item) => item.id === id);
     moved.value = `${index + 1} 曲目に移動しました。`;
@@ -32,6 +33,7 @@ async function move(id: string, offset: number) {
   focusRow(id);
 }
 async function remove(index: number) {
+  if (busy.value) return;
   const item = store.items[index];
   if (!item) return;
   const before = store.items[index - 1]?.id;
@@ -73,7 +75,7 @@ function tick() {
   frame = requestAnimationFrame(tick);
 }
 function start(event: PointerEvent, id: string) {
-  if (busy.value || dragged.value || event.button !== 0 || !event.isPrimary) return;
+  if (busy.value || event.button !== 0 || !event.isPrimary) return;
   const handle = event.currentTarget as HTMLElement;
   handle.setPointerCapture(event.pointerId);
   dragged.value = {
@@ -122,8 +124,8 @@ onBeforeUnmount(cancel);
         @pointerdown="start($event, item.id)"
         @pointermove="dragged?.pointer === $event.pointerId && (y = $event.clientY)"
         @pointerup="drop"
-        @pointercancel="cancel"
-        @lostpointercapture="cancel"
+        @pointercancel="dragged?.pointer === $event.pointerId && cancel()"
+        @lostpointercapture="dragged?.pointer === $event.pointerId && cancel()"
         ><UIcon name="i-lucide-grip-vertical"
       /></span>
       <span class="min-w-16 flex-1 text-sm wrap-anywhere"

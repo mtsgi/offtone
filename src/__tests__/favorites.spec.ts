@@ -187,6 +187,46 @@ it("shares favorite state between the track menu, Now Playing, and the favorites
   expect(root.textContent).toContain("お気に入りはまだありません。");
 });
 
+it("closes the desktop menu when its favorite disappears and restores focus inside the list or to its heading", async () => {
+  vi.stubGlobal("matchMedia", (query: string) =>
+    Object.assign(new EventTarget(), { matches: query === "(min-width: 1024px)" }),
+  );
+  mount();
+  await openFolder();
+  await vi.waitFor(() => expect(favorites.loaded).toBe(true));
+  for (const track of player.tracks.slice(0, 2)) await favorites.toggle(track);
+  await player.playAt(0);
+  const { currentId, queue } = player;
+  button("お気に入り").click();
+  await nextTick();
+  for (const label of ["「one」の操作", "「two」の操作"]) {
+    const anchor = button(label);
+    anchor.focus();
+    anchor.click();
+    const checkbox = await vi.waitFor(() => {
+      const item = document.querySelector<HTMLElement>('[role="menuitemcheckbox"]');
+      expect(item?.getAttribute("aria-checked")).toBe("true");
+      return item!;
+    });
+    const popped = new Promise<void>((resolve) =>
+      window.addEventListener("popstate", () => resolve(), { once: true }),
+    );
+    checkbox.click();
+    await vi.waitFor(() => {
+      expect(anchor.isConnected).toBe(false);
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+      const fallback =
+        root.querySelector('[aria-label="「two」の操作"]') ?? root.querySelector("#home-title");
+      expect(document.activeElement).toBe(fallback);
+    });
+    await popped;
+  }
+  expect(player.currentId).toBe(currentId);
+  expect(player.queue).toBe(queue);
+  history.back();
+  await vi.waitFor(() => expect(root.querySelector("#home-title")?.textContent).toBe("ホーム"));
+});
+
 it("reports load and save failures and can retry without changing the saved state prematurely", async () => {
   vi.mocked(listFavorites).mockRejectedValueOnce(new Error("read failed"));
   vi.mocked(addFavorite).mockRejectedValueOnce(new Error("write failed"));

@@ -32,7 +32,8 @@ export const usePlaylistsStore = defineStore("playlists", () => {
   const entries = shallowRef<PlaylistEntry[]>([]);
   const selectedId = ref<PlaylistId>();
   const selected = computed(() => playlists.value.find(({ id }) => id === selectedId.value));
-  const pending = ref(false);
+  const operation = shallowRef<Promise<void>>();
+  const pending = computed(() => !!operation.value);
   const error = ref("");
   const available = computed(() => !!library.rootId && !library.busy && !library.needsPermission);
   const tracksById = computed(() => new Map(player.tracks.map((track) => [track.id, track])));
@@ -65,7 +66,10 @@ export const usePlaylistsStore = defineStore("playlists", () => {
   ): Promise<T | undefined> {
     const scope = active;
     if (!scope || pending.value) return;
-    pending.value = true;
+    let finish!: () => void;
+    operation.value = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
     error.value = "";
     try {
       const result = await request(scope.rootId);
@@ -79,7 +83,8 @@ export const usePlaylistsStore = defineStore("playlists", () => {
     } catch {
       if (scope === active) error.value = message;
     } finally {
-      if (scope === active) pending.value = false;
+      if (scope === active) operation.value = undefined;
+      finish();
     }
   }
 
@@ -169,7 +174,7 @@ export const usePlaylistsStore = defineStore("playlists", () => {
       close();
       playlists.value = [];
       members.value = new Map();
-      pending.value = false;
+      operation.value = undefined;
       if (active) void reload();
     },
     { immediate: true, flush: "sync" },
@@ -284,7 +289,9 @@ export const usePlaylistsStore = defineStore("playlists", () => {
 
   function undoRemoval(entry: PlaylistEntry, before?: string, after?: string) {
     const scope = active;
-    return () => {
+    return async () => {
+      // A toast stays actionable while another edit saves and refreshes its summary.
+      while (scope === active && operation.value) await operation.value;
       if (!available.value || scope !== active) return;
       return save(
         "曲を元に戻せませんでした。",
@@ -299,15 +306,10 @@ export const usePlaylistsStore = defineStore("playlists", () => {
 
   function play(entryId?: PlaylistEntryId) {
     if (!available.value || pending.value || !selected.value) return;
-    const tracks = items.value.flatMap(({ track }) => (track ? [track] : []));
-    const missing = items.value.length - tracks.length;
-    if (entryId !== undefined) {
-      const index = items.value
-        .filter((item) => item.track)
-        .findIndex((item) => item.id === entryId);
-      if (index >= 0) void player.playTrackList(tracks, index);
-    } else if (tracks.length) void player.playTrackList(tracks);
-    return { playable: tracks.length, missing };
+    const playable = items.value.flatMap(({ id, track }) => (track ? [{ id, track }] : []));
+    const index = entryId === undefined ? 0 : playable.findIndex((item) => item.id === entryId);
+    if (playable[index]) void player.playTrackList(playable, index);
+    return { playable: playable.length, missing: items.value.length - playable.length };
   }
 
   return {

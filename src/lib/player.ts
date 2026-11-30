@@ -3,10 +3,14 @@ import { diagnostics } from "./diagnostics";
 import { trackId, type RootId } from "./catalog";
 import { capturePlayback, type SavedPlayback } from "./playback-session";
 import { observePlaybackHistory, type BeginHistoryAttempt } from "./playback-history-observer";
+import type { PlaylistEntryId } from "./playlists";
+
+type PlayablePlaylistEntry = { id: PlaylistEntryId; track: Track };
 
 export interface QueueEntry {
   readonly id: number;
   readonly track: Track;
+  readonly playlistEntryId?: PlaylistEntryId;
 }
 export type RepeatMode = "off" | "all" | "one";
 export interface PlaybackState {
@@ -141,8 +145,11 @@ export function createPlayer(
     }
     return result;
   }
-  function makeEntry(track: Track): QueueEntry {
-    return { id: ++nextId, track };
+  function makeEntry(item: Track | PlayablePlaylistEntry): QueueEntry {
+    const id = ++nextId;
+    return "track" in item
+      ? { id, track: item.track, playlistEntryId: item.id }
+      : { id, track: item };
   }
   function resolveTrack(track: Track): Track | undefined {
     if (libraryTracks.has(track)) return state.tracks.find((item) => item.path === track.path);
@@ -376,14 +383,16 @@ export function createPlayer(
   function playId(id: number): Promise<void> {
     return playSelection(id);
   }
-  async function playTrackList(tracks: readonly Track[], startIndex = 0): Promise<void> {
-    if (disposed || !Number.isInteger(startIndex) || !tracks[startIndex]) return;
+  async function playTrackList(
+    items: readonly Track[] | readonly PlayablePlaylistEntry[],
+    startIndex = 0,
+  ): Promise<void> {
+    if (disposed || !Number.isInteger(startIndex) || !items[startIndex]) return;
     // Require tracks from the current library. A stale selection may belong to another
     // folder with the same relative paths.
     const library = new Set(state.tracks);
-    if (!tracks.every((track) => library.has(track))) return;
-
-    const queue = tracks.map(makeEntry);
+    if (!items.every((item) => library.has("track" in item ? item.track : item))) return;
+    const queue = items.map(makeEntry);
     edited = true;
     await playSelection(queue[startIndex]!.id, queue);
   }
