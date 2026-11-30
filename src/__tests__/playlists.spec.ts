@@ -664,12 +664,14 @@ describe("playlists", () => {
     pointer("pointermove", 125);
     expect(write).not.toHaveBeenCalled();
     pointer("pointerup", 125);
-    await vi.waitFor(() =>
-      expect(playlists.items.map((row) => row.id)).toEqual([ids[1], ids[2], ids[0]]),
-    );
+    await vi.waitFor(() => {
+      expect(playlists.items.map((row) => row.id)).toEqual([ids[1], ids[2], ids[0]]);
+      expect(playlists.pending).toBe(false);
+    });
     expect(write).toHaveBeenCalledOnce();
     write.mockRejectedValueOnce(new Error("storage"));
     await playlists.moveEntry(ids[0]!, -2);
+    expect(write).toHaveBeenCalledTimes(2);
     expect(playlists.items.map((row) => row.id)).toEqual([ids[1], ids[2], ids[0]]);
     expect(playlists.error).toContain("曲順を保存できませんでした");
   });
