@@ -1,17 +1,12 @@
 <script setup vapor lang="ts">
 import UNavigationMenu from "@nuxt/ui/components/NavigationMenu.vue";
-import { computed, onScopeDispose, ref } from "vue";
+import { computed } from "vue";
+import { useWideLayout } from "../composables/wide-layout";
 import type { MainScreen } from "../lib/view-history";
 
 const props = defineProps<{ active?: MainScreen }>();
 const emit = defineEmits<{ navigate: [screen: MainScreen] }>();
-const wide = window.matchMedia?.("(min-width: 1024px)");
-const desktop = ref(wide?.matches ?? false);
-const resize = () => {
-  desktop.value = wide?.matches ?? false;
-};
-wide?.addEventListener("change", resize);
-onScopeDispose(() => wide?.removeEventListener("change", resize));
+const desktop = useWideLayout();
 const screens = [
   { id: "home", label: "ホーム", icon: "i-lucide-house" },
   { id: "library", label: "ライブラリ", icon: "i-lucide-library" },

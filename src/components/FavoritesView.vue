@@ -4,10 +4,12 @@ import UButton from "@nuxt/ui/components/Button.vue";
 import { computed, ref } from "vue";
 import { matchesTrack } from "../lib/music-catalog";
 import { useFavoritesStore } from "../stores/favorites";
+import { usePlayerStore } from "../stores/player";
 import { useLibraryStore } from "../stores/library";
 import ListPlayback from "./ListPlayback.vue";
 import TrackList from "./TrackList.vue";
 
+const player = usePlayerStore();
 const query = ref("");
 const favorites = useFavoritesStore();
 const library = useLibraryStore();
@@ -47,8 +49,10 @@ const results = computed(() =>
           :ui="{ base: 'min-h-11' }"
         />
         <ListPlayback
-          :order="`お気に入り全 ${favorites.tracks.length} 曲を登録の新しい順`"
-          @play="favorites.playAll"
+          :label="query.trim() ? '検索結果を再生' : 'すべて再生'"
+          :disabled="!results.length"
+          :order="`${results.length} 曲を登録の新しい順`"
+          @play="player.playTrackList(results)"
         />
       </template>
       <p v-if="favorites.missingCount" class="text-sm text-muted" role="status">

@@ -5,7 +5,7 @@ import { computed, useId } from "vue";
 import type { Track } from "../lib/library";
 import { useFavoritesStore } from "../stores/favorites";
 
-const props = defineProps<{ track: Track }>();
+const props = defineProps<{ track: Track; block?: boolean }>();
 const favorites = useFavoritesStore();
 const status = computed(() => favorites.statusFor(props.track));
 const messageId = useId();
@@ -15,6 +15,7 @@ const messageId = useId();
   <div>
     <UButton
       color="neutral"
+      :block="block"
       :variant="status.saved ? 'soft' : 'ghost'"
       class="min-h-11 justify-start aria-disabled:opacity-50"
       :aria-pressed="status.saved"
@@ -27,8 +28,8 @@ const messageId = useId();
         name="i-lucide-heart"
         mode="svg"
         aria-hidden="true"
-        class="size-5 shrink-0"
-        :class="{ 'text-primary [&>path]:fill-current': status.saved }"
+        class="size-5 shrink-0 motion-safe:transition-transform"
+        :class="{ 'scale-110 text-primary [&>path]:fill-current': status.saved }"
       />
       お気に入り
     </UButton>

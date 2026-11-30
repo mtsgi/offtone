@@ -1,5 +1,3 @@
-import type { InjectionKey, Ref } from "vue";
-
 export type HomeDetail = "favorites" | "recent" | "most-played" | "recent-albums";
 export type MainScreen = "home" | "library" | "playlists";
 export type LibraryTab = "tracks" | "albums" | "artists" | "folders";
@@ -12,21 +10,14 @@ export interface AppView {
   page: Page;
   settings: boolean;
   nowPlaying: boolean;
-  trackActions: boolean;
+  layers?: readonly string[];
 }
-export const trackActionsHistoryKey: InjectionKey<{
-  open: Readonly<Ref<boolean>>;
-  show: () => boolean;
-  close: () => void;
-}> = Symbol("trackActionsHistory");
-
 const marker = "__offtoneView";
 const legacyMarker = "__offtoneNowPlaying";
 const base = (page: Page): AppView => ({
   page,
   settings: false,
   nowPlaying: false,
-  trackActions: false,
 });
 export const homeView = base({ screen: "home" });
 
@@ -49,7 +40,7 @@ function ancestors(view: AppView): AppView[] {
     if (page.id) path.push(base(page));
   } else if (page.detail) path.push(base(page));
   if (view.settings) path.push({ ...base(page), settings: true });
-  if (view.nowPlaying || view.trackActions) path.push(view);
+  if (view.nowPlaying) path.push(view);
   return path;
 }
 
@@ -58,6 +49,7 @@ export function createViewHistory(browser: Window, setView: (view: AppView) => v
   let path = [homeView];
   let depth = 0;
   let pending = false;
+  let disposed = false;
   let view = homeView;
   const state = (): Record<string, unknown> => browser.history.state ?? {};
   function clearMarker() {
@@ -84,7 +76,22 @@ export function createViewHistory(browser: Window, setView: (view: AppView) => v
   }
   function navigate(next: AppView) {
     path = ancestors(next);
+    path[path.length - 1] = next;
     update(next);
+    reconcile();
+  }
+  // Overlays may be opened on another overlay or an inline playlist editor.
+  // Remember their actual parent; reconstruct only main-page ancestry.
+  function push(next: AppView) {
+    path = [...path, next];
+    update(next);
+    reconcile();
+  }
+  function dismiss(matches: (entry: AppView) => boolean) {
+    const index = path.findIndex(matches);
+    if (index < 1) return;
+    path = path.slice(0, index);
+    update(path[index - 1]!);
     reconcile();
   }
   function recoverPreviousSession() {
@@ -129,31 +136,29 @@ export function createViewHistory(browser: Window, setView: (view: AppView) => v
       navigate(base(page));
     },
     replacePage(page: Page) {
-      navigate({ ...view, page });
+      navigate({ ...view, layers: undefined, page });
     },
     openSettings() {
-      if (!view.settings && !view.nowPlaying && !view.trackActions)
-        navigate({ ...view, settings: true });
+      if (!view.settings && !view.nowPlaying)
+        navigate({ ...view, layers: undefined, settings: true });
     },
     closeSettings() {
       if (view.settings && !view.nowPlaying) navigate({ ...view, settings: false });
     },
     openNowPlaying() {
-      if (!pending && !view.nowPlaying && !view.trackActions)
-        navigate({ ...view, nowPlaying: true });
+      if (!pending && !view.nowPlaying) push({ ...view, nowPlaying: true });
     },
     closeNowPlaying() {
-      if (view.nowPlaying) navigate({ ...view, nowPlaying: false });
+      if (view.nowPlaying) dismiss((entry) => entry.nowPlaying);
     },
-    openTrackActions() {
-      if (view.settings || view.nowPlaying || view.trackActions) return false;
-      navigate({ ...view, trackActions: true });
-      return true;
+    pushLayer(id: string) {
+      if (!view.layers?.includes(id)) push({ ...view, layers: [...(view.layers ?? []), id] });
     },
-    closeTrackActions() {
-      if (view.trackActions) navigate({ ...view, trackActions: false });
+    dismissLayer(id: string) {
+      if (!disposed) dismiss((entry) => !!entry.layers?.includes(id));
     },
     dispose() {
+      disposed = true;
       browser.removeEventListener("popstate", onPop);
     },
   };

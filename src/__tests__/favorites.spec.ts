@@ -1,4 +1,4 @@
-import { navigate } from "./navigation";
+import { navigate, openPanel, closePanel } from "./navigation";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { createApp, nextTick, vaporInteropPlugin } from "vue";
 import { createPinia, disposePinia } from "pinia";
@@ -157,7 +157,7 @@ it("shares favorite state between the track menu, Now Playing, and the favorites
   opener.focus();
   opener.click();
   await nextTick();
-  const menu = root.querySelector("dialog[open]")!;
+  const menu = await vi.waitFor(() => openPanel(root));
   const toggle = button("お気に入り", menu);
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
   toggle.click();
@@ -165,11 +165,8 @@ it("shares favorite state between the track menu, Now Playing, and the favorites
   const menuClosed = new Promise<Event>((resolve) =>
     window.addEventListener("popstate", resolve, { once: true }),
   );
-  const cancel = new Event("cancel", { cancelable: true });
-  menu.dispatchEvent(cancel);
-  await nextTick();
-  expect(cancel.defaultPrevented).toBe(true);
-  expect(document.activeElement).toBe(opener);
+  closePanel(menu);
+  await vi.waitFor(() => expect(document.activeElement).toBe(opener));
   await menuClosed;
 
   root.querySelector<HTMLButtonElement>(".mini-player-track")!.click();
@@ -190,6 +187,46 @@ it("shares favorite state between the track menu, Now Playing, and the favorites
   expect(root.textContent).toContain("お気に入りはまだありません。");
 });
 
+it("closes the desktop menu when its favorite disappears and restores focus inside the list or to its heading", async () => {
+  vi.stubGlobal("matchMedia", (query: string) =>
+    Object.assign(new EventTarget(), { matches: query === "(min-width: 1024px)" }),
+  );
+  mount();
+  await openFolder();
+  await vi.waitFor(() => expect(favorites.loaded).toBe(true));
+  for (const track of player.tracks.slice(0, 2)) await favorites.toggle(track);
+  await player.playAt(0);
+  const { currentId, queue } = player;
+  button("お気に入り").click();
+  await nextTick();
+  for (const label of ["「one」の操作", "「two」の操作"]) {
+    const anchor = button(label);
+    anchor.focus();
+    anchor.click();
+    const checkbox = await vi.waitFor(() => {
+      const item = document.querySelector<HTMLElement>('[role="menuitemcheckbox"]');
+      expect(item?.getAttribute("aria-checked")).toBe("true");
+      return item!;
+    });
+    const popped = new Promise<void>((resolve) =>
+      window.addEventListener("popstate", () => resolve(), { once: true }),
+    );
+    checkbox.click();
+    await vi.waitFor(() => {
+      expect(anchor.isConnected).toBe(false);
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+      const fallback =
+        root.querySelector('[aria-label="「two」の操作"]') ?? root.querySelector("#home-title");
+      expect(document.activeElement).toBe(fallback);
+    });
+    await popped;
+  }
+  expect(player.currentId).toBe(currentId);
+  expect(player.queue).toBe(queue);
+  history.back();
+  await vi.waitFor(() => expect(root.querySelector("#home-title")?.textContent).toBe("ホーム"));
+});
+
 it("reports load and save failures and can retry without changing the saved state prematurely", async () => {
   vi.mocked(listFavorites).mockRejectedValueOnce(new Error("read failed"));
   vi.mocked(addFavorite).mockRejectedValueOnce(new Error("write failed"));
@@ -199,7 +236,7 @@ it("reports load and save failures and can retry without changing the saved stat
   await navigate(root, "ライブラリ");
   button("「one」の操作").click();
   await nextTick();
-  const menu = root.querySelector("dialog[open]")!;
+  const menu = await vi.waitFor(() => openPanel(root));
   const toggle = button("お気に入り", menu);
   expect(toggle.getAttribute("aria-disabled")).toBe("true");
   expect(menu.querySelector('[role="alert"]')?.textContent).toContain("読み込めませんでした");
@@ -291,11 +328,11 @@ it("waits for a previous visit's write when returning to a root and rejects unre
   await vi.waitFor(() => expect(favorites.tracks).toEqual([player.tracks[0]]));
 });
 
-it("plays all available favorites newest first regardless of search and persists the replacement queue", async () => {
+it("plays only matching favorites, leaves an empty search untouched, and persists the replacement queue", async () => {
   mount();
   await openFolder();
   const firstId = trackId("original", "one.mp3");
-  const secondId = trackId("original", "two.mp3");
+
   await vi.waitFor(() => expect(favorites.loaded).toBe(true));
   const date = vi.spyOn(Date, "now").mockReturnValue(10);
   await favorites.toggle(player.tracks[0]!);
@@ -318,20 +355,31 @@ it("plays all available favorites newest first regardless of search and persists
   search.dispatchEvent(new Event("input"));
   await nextTick();
   expect(tracksInList()).toEqual(["one"]);
-  expect(root.textContent).toContain("シャッフルを解除します。");
-  expect(root.textContent).toContain("1曲リピートを解除します。");
-  button("すべて再生").click();
-  await vi.waitFor(() => expect(player.current?.id).toBe(secondId));
+  button("再生方法").click();
+  const help = await vi.waitFor(() => openPanel(root));
+  expect(help.textContent).toContain("シャッフルを解除します。");
+  expect(help.textContent).toContain("1曲リピートを解除します。");
+  closePanel(help);
+  button("検索結果を再生").click();
+  await vi.waitFor(() => expect(player.queue.map((entry) => entry.track.id)).toEqual([firstId]));
   expect(player.shuffle).toBe(false);
   expect(player.repeat).toBe("off");
-  expect(player.queue.map((entry) => entry.track.id)).toEqual([secondId, firstId]);
+  search.value = "absent";
+  search.dispatchEvent(new Event("input"));
+  await nextTick();
+  expect(button("検索結果を再生").disabled).toBe(true);
+  expect(player.queue.map((entry) => entry.track.id)).toEqual([firstId]);
   await player.flushPlayback();
   expect(await loadPlayback("original")).toMatchObject({
-    queue: [secondId, firstId],
+    queue: [firstId],
     shuffle: false,
     repeat: "off",
   });
   player.setRepeat("all");
   await favorites.playAll();
+  expect(player.queue.map((entry) => entry.track.id)).toEqual([
+    trackId("original", "two.mp3"),
+    firstId,
+  ]);
   expect(player.repeat).toBe("all");
 });

@@ -22,11 +22,11 @@ import { applyTheme } from "./lib/theme";
 import {
   createViewHistory,
   homeView,
-  trackActionsHistoryKey,
   type LibraryPage,
   type MainScreen,
   type Page,
 } from "./lib/view-history";
+import { layerHistoryKey } from "./composables/view-layer";
 import { useSettingsStore } from "./stores/settings";
 import AppNavigation from "./components/AppNavigation.vue";
 import HomeView from "./components/HomeView.vue";
@@ -52,6 +52,12 @@ let libraryScroll = 0;
 let homeScroll = 0;
 let homeTrigger: string | undefined;
 const activity = useListeningActivity(() => (view.value.settings ? undefined : view.value.page));
+let transition: Animation | undefined;
+function pageDepth(page: Page) {
+  if (page.screen === "home") return page.detail ? 1 : 0;
+  if (page.screen === "playlists") return page.id ? 1 : 0;
+  return page.folder?.split("/").length ?? (page.group ? 1 : 0);
+}
 const viewHistory = createViewHistory(window, (next) => {
   const previous = view.value;
   const page = next.page;
@@ -80,10 +86,7 @@ const viewHistory = createViewHistory(window, (next) => {
   )
     playlists.close();
   view.value = next;
-  if (
-    previous.settings === next.settings &&
-    (previous.page === page || previous.nowPlaying || previous.trackActions)
-  )
+  if (previous.settings === next.settings && (previous.page === page || previous.nowPlaying))
     return;
   void nextTick(() => {
     if (view.value !== next) return;
@@ -99,7 +102,23 @@ const viewHistory = createViewHistory(window, (next) => {
           : page.screen === "home" && !page.detail && !next.settings
             ? homeScroll
             : 0;
-    if (next.settings || next.nowPlaying || next.trackActions) return;
+    if (next.nowPlaying || next.layers?.length) return;
+    const content = scroller.value?.querySelector<HTMLElement>("[data-page-content]");
+    transition?.cancel();
+    if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches && content?.animate) {
+      const direction =
+        previous.page.screen === page.screen
+          ? Math.sign(pageDepth(page) - pageDepth(previous.page))
+          : 0;
+      transition = content.animate(
+        [
+          { opacity: 0, translate: `${direction * 10}px 0` },
+          { opacity: 1, translate: "0 0" },
+        ],
+        { duration: 120, easing: "ease-out" },
+      );
+    }
+    if (next.settings) return;
     if (previous.settings && previous.page.screen === page.screen)
       document.getElementById("settings-button")?.focus();
     else if (page.screen === "home") {
@@ -129,10 +148,10 @@ const viewHistory = createViewHistory(window, (next) => {
     }
   });
 });
-provide(trackActionsHistoryKey, {
-  open: computed(() => view.value.trackActions),
-  show: viewHistory.openTrackActions,
-  close: viewHistory.closeTrackActions,
+provide(layerHistoryKey, {
+  layers: computed(() => view.value.layers ?? []),
+  push: viewHistory.pushLayer,
+  dismiss: viewHistory.dismissLayer,
 });
 function showMain(screen: MainScreen) {
   viewHistory.showPage(screen === "library" ? libraryPage.value : { screen });
@@ -211,7 +230,7 @@ onMounted(() => {
 <template>
   <UApp>
     <div
-      class="grid h-dvh grid-rows-[auto_minmax(0,1fr)_auto_auto] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] lg:grid-cols-[13rem_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)_auto] lg:pb-[env(safe-area-inset-bottom)]"
+      class="grid h-dvh grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto_auto] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] lg:grid-cols-[13rem_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)_auto] lg:pb-[env(safe-area-inset-bottom)]"
     >
       <FolderHeader
         class="row-start-1 lg:col-span-2"
@@ -226,47 +245,55 @@ onMounted(() => {
         :active="view.settings ? undefined : view.page.screen"
         @navigate="showMain"
       />
-      <div ref="scroller" class="row-start-2 min-w-0 overflow-y-auto lg:col-start-2">
+      <div
+        data-view-scroll
+        ref="scroller"
+        class="row-start-2 min-w-0 overflow-y-auto lg:col-start-2"
+      >
         <UpdateNotice />
         <div v-if="!view.settings" class="mx-auto max-w-6xl space-y-2 px-4 sm:px-6 lg:px-8">
           <FolderStatus />
         </div>
-        <HomeView
-          v-if="view.page.screen === 'home' && !view.settings"
-          :key="library.rootRevision"
-          :detail="view.page.detail"
-          :recent="activity.recent"
-          :frequent="activity.frequent"
-          @navigate="fromHome"
-          @playlist="openPlaylist"
-        />
-        <div v-if="libraryVisited" :hidden="view.page.screen !== 'library' || view.settings">
-          <MusicLibrary
-            v-model:query="libraryQuery"
+        <div data-page-content>
+          <HomeView
+            v-if="view.page.screen === 'home' && !view.settings"
             :key="library.rootRevision"
-            :page="libraryPage"
-            @navigate="updateLibrary"
+            :detail="view.page.detail"
+            :recent="activity.recent"
+            :frequent="activity.frequent"
+            @navigate="fromHome"
+            @playlist="openPlaylist"
           />
+          <div v-if="libraryVisited" :hidden="view.page.screen !== 'library' || view.settings">
+            <MusicLibrary
+              v-model:query="libraryQuery"
+              :key="library.rootRevision"
+              :page="libraryPage"
+              @navigate="updateLibrary"
+            />
+          </div>
+          <UContainer
+            as="main"
+            v-if="view.page.screen === 'playlists' && !view.settings"
+            id="playlists"
+            class="w-full max-w-6xl py-6"
+          >
+            <PlaylistBrowser
+              :key="library.rootRevision"
+              @open="openPlaylist"
+              @back="showMain('playlists')"
+            />
+          </UContainer>
+          <SettingsView v-if="view.settings" @back="viewHistory.closeSettings" />
         </div>
-        <UContainer
-          as="main"
-          v-if="view.page.screen === 'playlists' && !view.settings"
-          id="playlists"
-          class="w-full max-w-6xl py-6"
-        >
-          <PlaylistBrowser
-            :key="library.rootRevision"
-            @open="openPlaylist"
-            @back="showMain('playlists')"
-          />
-        </UContainer>
-        <SettingsView v-if="view.settings" @back="viewHistory.closeSettings" />
       </div>
-      <PlaybackBar
-        v-if="player.current"
-        class="row-start-3 lg:col-span-2"
-        @open="viewHistory.openNowPlaying"
-      />
+      <Transition name="mini"
+        ><PlaybackBar
+          v-if="player.current"
+          class="row-start-3 lg:col-span-2"
+          @open="viewHistory.openNowPlaying"
+        />
+      </Transition>
       <NowPlaying :open="view.nowPlaying" @close="viewHistory.closeNowPlaying" />
     </div>
   </UApp>

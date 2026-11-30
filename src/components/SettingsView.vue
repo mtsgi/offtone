@@ -17,14 +17,12 @@ const choices: { value: AlbumGrouping; label: string; description: string }[] = 
   {
     value: "metadata",
     label: "タグ優先（初期設定）",
-    description:
-      "アルバム名とアルバムアーティストで分類します。アルバムアーティストがない場合は曲のアーティストを使います。",
+    description: "アルバム名とアーティストで分類",
   },
   {
     value: "folder",
     label: "フォルダー優先",
-    description:
-      "選択した音楽ルートからの親フォルダーとアルバム名で分類します。同じフォルダーの同名アルバムは、曲のアーティストが異なっていてもまとまります。",
+    description: "フォルダーとアルバム名で分類",
   },
 ];
 const sortViews: { id: SortView; label: string }[] = [
@@ -110,9 +108,12 @@ onMounted(() => heading.value?.focus());
           </span>
         </label>
       </fieldset>
-      <p id="grouping-note" class="text-sm text-muted">
-        フォルダー優先でアルバム名がない曲は、誤ってまとめないよう1曲ずつ表示します。分類を変えても、音楽タグやファイル、再生キューは変更しません。
-      </p>
+      <details id="grouping-note" class="text-sm text-muted">
+        <summary class="cursor-pointer py-3">分類の詳細</summary>
+        <p>
+          フォルダー優先でアルバム名がない曲は、誤ってまとめないよう1曲ずつ表示します。分類を変えても、音楽タグやファイル、再生キューは変更しません。
+        </p>
+      </details>
       <fieldset
         v-for="view in sortViews"
         :key="view.id"

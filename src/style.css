@@ -159,15 +159,6 @@
   height: 3.75rem;
   border-radius: 9999px;
 }
-.now-playing-details {
-  font-size: 0.875rem;
-}
-.now-playing-details summary {
-  cursor: pointer;
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-}
 .queue-list button {
   min-height: 44px;
   min-width: 44px;
@@ -175,18 +166,6 @@
 }
 .queue-list button:first-child {
   justify-content: flex-start;
-}
-.queue-list {
-  max-height: 12rem;
-  overflow: auto;
-}
-.now-playing:has(details[open]) .now-playing-content {
-  height: auto;
-  min-height: 100dvh;
-}
-.now-playing:has(details[open]) .now-playing-art {
-  width: min(45vw, 12rem);
-  height: auto;
 }
 @media (max-height: 480px) {
   .now-playing-content {
@@ -196,5 +175,44 @@
   .now-playing-art {
     width: min(25vw, 7rem);
     height: auto;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mini-enter-active,
+  .mini-leave-active {
+    transition:
+      opacity 120ms ease,
+      translate 120ms ease;
+  }
+  .mini-enter-from,
+  .mini-leave-to {
+    opacity: 0;
+    translate: 0 0.5rem;
+  }
+  .now-playing {
+    transition:
+      translate 160ms ease-out,
+      opacity 160ms ease-out,
+      display 160ms allow-discrete,
+      overlay 160ms allow-discrete;
+  }
+  .now-playing:not([open]) {
+    opacity: 0;
+    translate: 0 1.25rem;
+  }
+  @starting-style {
+    .now-playing[open] {
+      opacity: 0;
+      translate: 0 1.25rem;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-state],
+  [data-slot="overlay"],
+  [data-slot="content"] {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
   }
 }

@@ -1,31 +1,33 @@
 <script setup vapor lang="ts">
 import UButton from "@nuxt/ui/components/Button.vue";
-import { useId } from "vue";
 import { usePlayerStore } from "../stores/player";
+import { useViewLayer } from "../composables/view-layer";
+import ActionPanel from "./ActionPanel.vue";
 
-defineProps<{ order: string; disabled?: boolean }>();
+defineProps<{ order: string; disabled?: boolean; label?: string }>();
 const emit = defineEmits<{ play: [] }>();
 const player = usePlayerStore();
-const id = useId();
+const help = useViewLayer("play-help");
 </script>
 <template>
-  <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+  <div class="flex items-center gap-1">
+    <UButton icon="i-lucide-play" class="min-h-11" :disabled="disabled" @click="emit('play')">{{
+      label ?? "すべて再生"
+    }}</UButton>
     <UButton
-      icon="i-lucide-play"
-      class="min-h-11"
-      :disabled="disabled"
-      :aria-describedby="id"
-      @click="emit('play')"
-      >すべて再生</UButton
-    >
-    <details class="text-xs text-muted">
-      <summary class="cursor-pointer py-3">再生方法</summary>
-      <p :id="id" class="pb-2">
-        現在のキューを置き換え、{{ order }}で再生します。
-        <span v-if="player.shuffle">シャッフルを解除します。</span>
-        <span v-if="player.repeat === 'one'">1曲リピートを解除します。</span>
-        <span v-if="player.repeat === 'all'">全曲リピートを維持します。</span>
-      </p>
-    </details>
+      icon="i-lucide-circle-help"
+      color="neutral"
+      variant="ghost"
+      class="size-11 justify-center"
+      aria-label="再生方法"
+      aria-haspopup="dialog"
+      @click="help.show($event.currentTarget as HTMLElement)"
+    />
+    <ActionPanel :open="help.open.value" title="再生方法" @close="help.close">
+      <p>現在のキューを置き換え、{{ order }}で再生します。</p>
+      <p v-if="player.shuffle" class="mt-2">シャッフルを解除します。</p>
+      <p v-if="player.repeat === 'one'">1曲リピートを解除します。</p>
+      <p v-if="player.repeat === 'all'">全曲リピートを維持します。</p>
+    </ActionPanel>
   </div>
 </template>

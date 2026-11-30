@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createApp, h, nextTick, ref, vaporInteropPlugin } from "vue";
-import { tab } from "./navigation";
+import { openPanel, closePanel, tab } from "./navigation";
 import type { LibraryPage } from "../lib/view-history";
 import { createPinia } from "pinia";
 import { IDBFactory } from "fake-indexeddb";
@@ -40,7 +40,7 @@ function findButton(text: string): HTMLButtonElement {
 function trackMenu(title: string) {
   return root.querySelector<HTMLButtonElement>(`button[aria-label="「${title}」の操作"]`)!;
 }
-function action(dialog: HTMLDialogElement, label: string) {
+function action(dialog: HTMLElement, label: string) {
   return [...dialog.querySelectorAll("button")].find(
     (button) => button.textContent?.trim() === label,
   )!;
@@ -132,13 +132,15 @@ describe("library browser", () => {
     expect(menu.parentElement?.querySelectorAll(":scope > button")).toHaveLength(2);
     menu.click();
     await tick();
-    const dialog = root.querySelector("dialog")!;
-    expect(dialog.open).toBe(true);
+    const dialog = await vi.waitFor(() => openPanel(root));
+    expect(dialog.isConnected).toBe(true);
     expect(menu.getAttribute("aria-expanded")).toBe("true");
-    expect(document.activeElement).toBe(action(dialog, "再生"));
+    await vi.waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
     expect(
-      [...dialog.querySelectorAll("button")].map((button) => button.textContent?.trim()),
-    ).toEqual(["再生", "次に再生", "キューの最後に追加", "曲情報", "お気に入り", "閉じる"]);
+      [...dialog.querySelectorAll("button")].map(
+        (button) => button.textContent?.trim() || button.getAttribute("aria-label"),
+      ),
+    ).toEqual(["閉じる", "再生", "次に再生", "キューの最後に追加", "お気に入り", "曲情報"]);
     expect(player.queue).toBe(queue);
     expect(player.order).toBe(order);
     action(dialog, "次に再生").click();
@@ -147,13 +149,13 @@ describe("library browser", () => {
     expect(inserted.track.path).toBe("three.mp3");
     expect(player.queue.filter((entry) => entry !== inserted)).toEqual(queue);
     expect(player.order).toEqual([order[0], inserted.id, ...order.slice(1)]);
-    expect(dialog.open).toBe(false);
+    expect(dialog.isConnected).toBe(false);
     expect(menu.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(menu);
 
     menu.click();
     await tick();
-    action(root.querySelector("dialog")!, "キューの最後に追加").click();
+    action(await vi.waitFor(() => openPanel(root)), "キューの最後に追加").click();
     await tick();
     const appended = player.queue[player.queue.length - 1];
     expect(appended?.track).toBe(inserted.track);
@@ -164,7 +166,7 @@ describe("library browser", () => {
 
     menu.click();
     await tick();
-    action(root.querySelector("dialog")!, "再生").click();
+    action(await vi.waitFor(() => openPanel(root)), "再生").click();
     await vi.waitFor(() => expect(player.currentId).toBe(inserted.id));
     expect(read).toHaveBeenCalledOnce();
   });
@@ -181,10 +183,10 @@ describe("library browser", () => {
     const menu = trackMenu("Title");
     menu.click();
     await tick();
-    const dialog = root.querySelector("dialog")!;
+    const dialog = await vi.waitFor(() => openPanel(root));
     action(dialog, "曲情報").click();
     await tick();
-    expect(document.activeElement).toBe(dialog.querySelector("h2"));
+    expect(dialog.querySelector("h2")?.textContent).toBe("曲情報");
     expect([...dialog.querySelectorAll("dd")].map((item) => item.textContent)).toEqual([
       "Title",
       "Artist",
@@ -193,11 +195,14 @@ describe("library browser", () => {
       "日本語 song.mp3",
       "A/日本語 song.mp3",
     ]);
-    const cancel = new Event("cancel", { cancelable: true });
-    dialog.dispatchEvent(cancel);
-    await tick();
-    expect(cancel.defaultPrevented).toBe(true);
-    expect(dialog.open).toBe(false);
+    const escape = () =>
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    escape();
+    await vi.waitFor(() => expect(action(dialog, "曲情報")).toBeTruthy());
+    escape();
+    await vi.waitFor(() => expect(dialog.isConnected).toBe(false));
     expect(document.activeElement).toBe(menu);
     expect(page.value?.folder ?? "").toBe("A");
     expect(player.currentId).toBeNull();
@@ -207,7 +212,7 @@ describe("library browser", () => {
   it.each(["removed", "different root"])("discards a menu when its track is %s", async (change) => {
     trackMenu("Second").click();
     await tick();
-    const dialog = root.querySelector("dialog")!;
+    const dialog = await vi.waitFor(() => openPanel(root));
     const replacement = track("two.mp3", "Different", "Two");
     const read = vi.spyOn(replacement.handle, "getFile");
     if (change === "removed") player.updateTracks([player.tracks[0]!]);
@@ -216,7 +221,7 @@ describe("library browser", () => {
     // A click delivered before the UI refresh still has to validate the selected track.
     action(dialog, "キューの最後に追加").click();
     await tick();
-    expect(dialog.open).toBe(false);
+    expect(dialog.isConnected).toBe(false);
     expect(player.queue).toBe(queue);
     expect(player.currentId).toBeNull();
     expect(read).not.toHaveBeenCalled();
@@ -417,10 +422,12 @@ describe("library browser", () => {
       expect(player.repeat).toBe(repeat);
 
       const playAlbum = findButton("すべて再生");
-      const description = document.getElementById(playAlbum.getAttribute("aria-describedby")!);
+      root.querySelector<HTMLButtonElement>('[aria-label="再生方法"]')!.click();
+      const description = await vi.waitFor(() => openPanel(root));
       expect(description?.textContent).toContain("現在のキューを置き換え、アルバム全 4 曲");
       expect(description?.textContent).toContain("シャッフルを解除します");
       expect(description?.textContent?.includes("1曲リピートを解除します")).toBe(repeat === "one");
+      closePanel(description);
       playAlbum.click();
       await vi.waitFor(() => expect(player.playing).toBe(true));
       const recordingOrder = [first.path, firstDisc.path, second.path, otherDisc.path];

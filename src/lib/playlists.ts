@@ -188,3 +188,68 @@ export function reorderPlaylistEntries(
     return true;
   });
 }
+
+// A single ordered cursor for the visible playlists. Jump over intervening
+// playlists from other roots without opening a transaction per list row.
+export function playlistTrackIds(
+  playlists: readonly Playlist[],
+): Promise<Map<PlaylistId, TrackId[]>> {
+  const ids = playlists.map(({ id }) => id).sort();
+  const groups = new Map(ids.map((id) => [id, [] as TrackId[]]));
+  if (!ids.length) return Promise.resolve(groups);
+  return runTransaction(
+    [PLAYLIST_ENTRIES],
+    "readonly",
+    (tx) =>
+      new Promise((resolve, reject) => {
+        const range = IDBKeyRange.bound([ids[0]], [ids[ids.length - 1], []]);
+        const request = tx.objectStore(PLAYLIST_ENTRIES).index(ENTRY_ORDER).openCursor(range);
+        let index = 0;
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return resolve(groups);
+          const entry: PlaylistEntry = cursor.value;
+          while (index < ids.length && ids[index]! < entry.playlistId) index++;
+          const target = ids[index];
+          if (!target) return resolve(groups);
+          if (target !== entry.playlistId) return cursor.continue([target]);
+          groups.get(target)!.push(entry.trackId);
+          cursor.continue();
+        };
+      }),
+  );
+}
+
+export function restorePlaylistEntry(
+  rootId: RootId,
+  entry: PlaylistEntry,
+  before?: string,
+  after?: string,
+) {
+  assertTrackInRoot(rootId, entry.trackId);
+  return runTransaction(PLAYLIST_WITH_ENTRIES, "readwrite", async (tx) => {
+    const playlists = tx.objectStore(PLAYLISTS);
+    const playlist = await readPlaylist(playlists, rootId, entry.playlistId);
+    if (!playlist) return;
+    const store = tx.objectStore(PLAYLIST_ENTRIES);
+    const rows = await readIndex<PlaylistEntry>(store.index(ENTRY_ORDER), entry.playlistId, "next");
+    if (rows.some((row) => row.id === entry.id)) return rows;
+    const next = rows.findIndex((row) => row.id === after);
+    const prev = rows.findIndex((row) => row.id === before);
+    rows.splice(
+      next >= 0 ? next : prev >= 0 ? prev + 1 : Math.min(entry.position, rows.length),
+      0,
+      entry,
+    );
+    for (const [position, row] of rows.entries()) {
+      if (row.id !== entry.id && row.position === position) continue;
+      rows[position] = { ...row, position };
+      await readRequest(
+        row.id === entry.id ? store.add(rows[position]!) : store.put(rows[position]!),
+      );
+    }
+    await updatePlaylist(playlists, playlist);
+    return rows;
+  });
+}

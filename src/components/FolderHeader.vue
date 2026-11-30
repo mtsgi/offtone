@@ -13,7 +13,7 @@ const { folderName, busy } = storeToRefs(library);
 
 <template>
   <header class="border-b border-default">
-    <UContainer class="flex max-w-none items-center justify-between gap-2 py-4">
+    <UContainer class="flex max-w-none items-center justify-between gap-2 py-2">
       <h1 class="flex items-center gap-2 text-xl font-semibold tracking-tight">
         <UIcon name="i-lucide-music-2" class="text-primary" aria-hidden="true" />
         offtone
@@ -25,10 +25,13 @@ const { folderName, busy } = storeToRefs(library);
           variant="ghost"
           icon="i-lucide-folder-open"
           class="min-h-11"
+          :aria-label="folderName ? 'フォルダーを変更' : 'フォルダーを選択'"
+          :title="folderName ? 'フォルダーを変更' : undefined"
+          :class="{ 'size-11 justify-center': folderName }"
           :disabled="!library.supported || busy"
           @click="library.selectFolder"
         >
-          {{ folderName ? "フォルダーを変更" : "フォルダーを選択" }}
+          <span v-if="!folderName">フォルダーを選択</span>
         </UButton>
         <UButton
           id="settings-button"

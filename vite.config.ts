@@ -26,6 +26,14 @@ export default defineConfig({
         clientBundle: {
           icons: [
             "lucide:plus",
+            "lucide:circle-help",
+            "lucide:grip-vertical",
+            "lucide:info",
+            "lucide:list-end",
+            "lucide:list-plus",
+            "lucide:pencil",
+            "lucide:trash-2",
+            "lucide:check",
             "lucide:house",
             "lucide:library",
             "lucide:list-music",
