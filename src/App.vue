@@ -294,7 +294,11 @@ onMounted(() => {
           @open="viewHistory.openNowPlaying"
         />
       </Transition>
-      <NowPlaying :open="view.nowPlaying" @close="viewHistory.closeNowPlaying" />
+      <NowPlaying
+        :open="view.nowPlaying"
+        :root-revision="library.rootRevision"
+        @close="viewHistory.closeNowPlaying"
+      />
     </div>
     <!-- Keep viewport overlays outside the animated page and playback bar. -->
     <div id="app-overlays" />

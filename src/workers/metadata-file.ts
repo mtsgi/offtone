@@ -43,12 +43,20 @@ function readNumber(parsed: IAudioMetadata, field: NumberField): number | undefi
   return hasNativeTag ? fallback : parseTagNumber(common);
 }
 
-export async function parseTrackFile(file: Blob) {
-  const parsed = await parseBlob(file, {
+function parseAudioFile(file: Blob) {
+  return parseBlob(file, {
     duration: false,
     maxMemoryAllocation: MAX_COVER_INPUT,
     maxMetadataEntries: 4096,
   });
+}
+
+export async function readTrackCover(file: Blob) {
+  return (await parseAudioFile(file)).common.picture?.[0];
+}
+
+export async function parseTrackFile(file: Blob) {
+  const parsed = await parseAudioFile(file);
   const { title, artist, album, albumartist } = await recoverId3Text(file, parsed).catch(
     () => parsed.common,
   );

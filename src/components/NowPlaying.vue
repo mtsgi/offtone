@@ -6,13 +6,13 @@ import { storeToRefs } from "pinia";
 import { usePlayerStore } from "../stores/player";
 import type { RepeatMode } from "../lib/player";
 import { formatTime } from "../lib/format-time";
-import ArtworkImage from "./ArtworkImage.vue";
+import NowPlayingArtwork from "./NowPlayingArtwork.vue";
 import ActionPanel from "./ActionPanel.vue";
 import { useViewLayer } from "../composables/view-layer";
 import { trackArtist, trackTitle } from "../lib/music-catalog";
 import FavoriteToggle from "./FavoriteToggle.vue";
 
-const props = defineProps<{ open: boolean }>();
+const props = defineProps<{ open: boolean; rootRevision: number }>();
 const emit = defineEmits<{ close: [] }>();
 const player = usePlayerStore();
 const {
@@ -93,12 +93,7 @@ onBeforeUnmount(hide);
         <h2 id="now-playing-label" class="text-sm font-semibold">再生中</h2>
         <span class="header-spacer" aria-hidden="true" />
       </header>
-      <div class="now-playing-art-wrap">
-        <div class="artwork now-playing-art" aria-hidden="true">
-          <UIcon name="i-lucide-music-2" class="art-placeholder text-muted" />
-          <ArtworkImage :src="current?.artworkUrl" />
-        </div>
-      </div>
+      <NowPlayingArtwork :open="open" :track="current" :root-revision="rootRevision" />
       <div class="now-playing-info">
         <p class="truncate text-xl font-semibold" aria-live="polite">
           {{
