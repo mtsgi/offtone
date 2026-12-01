@@ -132,7 +132,7 @@ describe("library browser", () => {
     expect(menu.parentElement?.querySelectorAll(":scope > button")).toHaveLength(2);
     menu.click();
     await tick();
-    const dialog = await vi.waitFor(() => openPanel(root));
+    const dialog = await vi.waitFor(() => openPanel(document));
     expect(dialog.isConnected).toBe(true);
     expect(menu.getAttribute("aria-expanded")).toBe("true");
     await vi.waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
@@ -155,7 +155,7 @@ describe("library browser", () => {
 
     menu.click();
     await tick();
-    action(await vi.waitFor(() => openPanel(root)), "キューの最後に追加").click();
+    action(await vi.waitFor(() => openPanel(document)), "キューの最後に追加").click();
     await tick();
     const appended = player.queue[player.queue.length - 1];
     expect(appended?.track).toBe(inserted.track);
@@ -166,7 +166,7 @@ describe("library browser", () => {
 
     menu.click();
     await tick();
-    action(await vi.waitFor(() => openPanel(root)), "再生").click();
+    action(await vi.waitFor(() => openPanel(document)), "再生").click();
     await vi.waitFor(() => expect(player.currentId).toBe(inserted.id));
     expect(read).toHaveBeenCalledOnce();
   });
@@ -183,7 +183,7 @@ describe("library browser", () => {
     const menu = trackMenu("Title");
     menu.click();
     await tick();
-    const dialog = await vi.waitFor(() => openPanel(root));
+    const dialog = await vi.waitFor(() => openPanel(document));
     action(dialog, "曲情報").click();
     await tick();
     expect(dialog.querySelector("h2")?.textContent).toBe("曲情報");
@@ -212,7 +212,7 @@ describe("library browser", () => {
   it.each(["removed", "different root"])("discards a menu when its track is %s", async (change) => {
     trackMenu("Second").click();
     await tick();
-    const dialog = await vi.waitFor(() => openPanel(root));
+    const dialog = await vi.waitFor(() => openPanel(document));
     const replacement = track("two.mp3", "Different", "Two");
     const read = vi.spyOn(replacement.handle, "getFile");
     if (change === "removed") player.updateTracks([player.tracks[0]!]);
@@ -423,7 +423,7 @@ describe("library browser", () => {
 
       const playAlbum = findButton("すべて再生");
       root.querySelector<HTMLButtonElement>('[aria-label="再生方法"]')!.click();
-      const description = await vi.waitFor(() => openPanel(root));
+      const description = await vi.waitFor(() => openPanel(document));
       expect(description?.textContent).toContain("現在のキューを置き換え、アルバム全 4 曲");
       expect(description?.textContent).toContain("シャッフルを解除します");
       expect(description?.textContent?.includes("1曲リピートを解除します")).toBe(repeat === "one");

@@ -204,8 +204,10 @@ onBeforeUnmount(hide);
             >キュー ({{ queue.length }})</UButton
           >
         </div>
+        <!-- The queue must stay inside the native modal dialog's top layer. -->
         <ActionPanel
           sheet
+          :portal="false"
           :open="queuePanel.open.value"
           title="再生キュー"
           @close="queuePanel.close"

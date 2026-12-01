@@ -228,9 +228,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <UApp>
+  <UApp portal="#app-overlays">
     <div
-      class="grid h-dvh grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto_auto] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] lg:grid-cols-[13rem_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)_auto] lg:pb-[env(safe-area-inset-bottom)]"
+      class="isolate grid h-dvh grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto_auto] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] lg:grid-cols-[13rem_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)_auto] lg:pb-[env(safe-area-inset-bottom)]"
     >
       <FolderHeader
         class="row-start-1 lg:col-span-2"
@@ -296,5 +296,7 @@ onMounted(() => {
       </Transition>
       <NowPlaying :open="view.nowPlaying" @close="viewHistory.closeNowPlaying" />
     </div>
+    <!-- Keep viewport overlays outside the animated page and playback bar. -->
+    <div id="app-overlays" />
   </UApp>
 </template>
