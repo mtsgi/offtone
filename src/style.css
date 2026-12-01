@@ -129,6 +129,12 @@
   max-width: 100%;
   border-radius: 0.75rem;
 }
+.now-playing-art-detail {
+  opacity: 0;
+}
+.now-playing-art-detail[data-ready] {
+  opacity: 1;
+}
 .art-placeholder {
   width: 25%;
   height: 25%;
@@ -179,6 +185,14 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .now-playing-art-detail {
+    transition: opacity 150ms ease-out;
+  }
+  @starting-style {
+    .now-playing-art-detail[data-ready] {
+      opacity: 0;
+    }
+  }
   .mini-enter-active,
   .mini-leave-active {
     transition:
