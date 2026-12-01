@@ -453,6 +453,87 @@ describe("Now Playing", () => {
     expect(audio!.src).toBe(src);
   });
 
+  it("edits the sleep timer in its own layer and preserves it when Back discards a draft", async () => {
+    const start = Date.UTC(2026, 0, 1);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    player.setTracks([track("first.mp3")]);
+    await player.playAt(0);
+    await player.toggle();
+    miniPlayerButton().click();
+    await tick();
+
+    const dialog = root.querySelector<HTMLDialogElement>("dialog.now-playing")!;
+    const trigger = [...dialog.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("スリープタイマー"),
+    )!;
+    const panelOpen = () => dialog.querySelector('[role="dialog"][data-state="open"]');
+    const closed = () => vi.waitFor(() => expect(panelOpen()).toBeNull());
+    const show = async () => {
+      trigger.click();
+      return vi.waitFor(() => openPanel(dialog));
+    };
+    const choose = async (panel: HTMLElement, value: string) => {
+      panel.querySelector<HTMLInputElement>(`input[type="radio"][value="${value}"]`)!.click();
+      await tick();
+    };
+
+    let panel = await show();
+    const apply = () => panel.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(apply().disabled).toBe(true);
+    await choose(panel, "15");
+    expect(player.sleepTimer).toBeNull();
+    apply().click();
+    await closed();
+    expect(trigger.textContent).toContain("残り 15:00");
+    expect(player.playing).toBe(false);
+    expect(player.sleepTimer).toEqual({ mode: "duration", deadline: start + 900_000 });
+    clock.mockReturnValue(start + 1000);
+    await vi.waitFor(() => expect(trigger.textContent).toContain("残り 14:59"), { timeout: 1800 });
+
+    panel = await show();
+    await choose(panel, "track-end");
+    history.back();
+    await closed();
+    expect(dialog.open).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+    expect(player.sleepTimer).toEqual({ mode: "duration", deadline: start + 900_000 });
+
+    panel = await show();
+    await choose(panel, "custom");
+    const custom = panel.querySelector<HTMLInputElement>("#sleep-timer-minutes")!;
+    const enter = async (value: string) => {
+      custom.value = value;
+      custom.dispatchEvent(new Event("input", { bubbles: true }));
+      await tick();
+    };
+    expect(apply().disabled).toBe(true);
+    await enter("181");
+    expect(apply().disabled).toBe(true);
+    await enter("1.5");
+    expect(apply().disabled).toBe(true);
+    await enter("10");
+    expect(apply().disabled).toBe(false);
+    apply().click();
+    await closed();
+    expect(trigger.textContent).toContain("残り 10:00");
+    expect(player.sleepTimer).toEqual({ mode: "duration", deadline: start + 601_000 });
+
+    panel = await show();
+    await choose(panel, "track-end");
+    apply().click();
+    await closed();
+    expect(trigger.textContent).toContain("曲終了時に停止");
+    panel = await show();
+    [...panel.querySelectorAll("button")]
+      .find((el) => el.textContent?.trim() === "タイマーを解除")!
+      .click();
+    await closed();
+    expect(player.sleepTimer).toBeNull();
+    expect(trigger.textContent?.trim()).toBe("スリープタイマー");
+    expect(player.playing).toBe(false);
+    expect(createUrl).toHaveBeenCalledOnce();
+  });
+
   it("reveals decoded artwork for the current track and releases pending URLs on close", async () => {
     let width = 300;
     vi.stubGlobal("devicePixelRatio", 2);
@@ -517,6 +598,28 @@ describe("Now Playing", () => {
     expect(details()[0]).toBe(secondImage);
     expect(root.querySelector("footer img")?.getAttribute("src")).toBe("blob:thumbnail-second");
 
+    // Both features share Now Playing: setting the timer must not reload the cover or audio.
+    const dialog = root.querySelector<HTMLDialogElement>("dialog.now-playing")!;
+    const sleepTrigger = [...dialog.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("スリープタイマー"),
+    )!;
+    const currentQueue = player.queue;
+    sleepTrigger.click();
+    const sleepPanel = await vi.waitFor(() => openPanel(dialog));
+    expect(sleepPanel.closest("dialog.now-playing")).toBe(dialog);
+    sleepPanel.querySelector<HTMLInputElement>('input[type="radio"][value="15"]')!.click();
+    await tick();
+    sleepPanel.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await vi.waitFor(() => expect(player.sleepTimer?.mode).toBe("duration"));
+    await vi.waitFor(() =>
+      expect(dialog.querySelector('[role="dialog"][data-state="open"]')).toBeNull(),
+    );
+    expect(details()[0]).toBe(secondImage);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(audio.src).toBe("blob:audio");
+    expect(player.playing).toBe(true);
+    expect(player.queue).toBe(currentQueue);
+
     width = 450;
     window.dispatchEvent(new Event("resize"));
     await vi.waitFor(() => expect(read).toHaveBeenLastCalledWith(expect.any(File), 1024));
@@ -535,6 +638,8 @@ describe("Now Playing", () => {
     expect(revokeUrl).toHaveBeenCalledWith("blob:detail-3");
     expect(audio.src).toBe("blob:audio");
     expect(player.playing).toBe(true);
+    expect(player.sleepTimer?.mode).toBe("duration");
+    player.cancelSleepTimer();
   });
 
   it("keeps play separate and reflects metadata, artwork, tracks and controls", async () => {

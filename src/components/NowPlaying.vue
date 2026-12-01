@@ -1,10 +1,11 @@
 <script setup vapor lang="ts">
 import UButton from "@nuxt/ui/components/Button.vue";
 import UIcon from "@nuxt/ui/components/Icon.vue";
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import UInput from "@nuxt/ui/components/Input.vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { usePlayerStore } from "../stores/player";
-import type { RepeatMode } from "../lib/player";
+import { isSleepTimerMinutes, MAX_SLEEP_TIMER_MINUTES, type RepeatMode } from "../lib/player";
 import { formatTime } from "../lib/format-time";
 import NowPlayingArtwork from "./NowPlayingArtwork.vue";
 import ActionPanel from "./ActionPanel.vue";
@@ -26,9 +27,62 @@ const {
   currentTime,
   duration,
   volume,
+  sleepTimer,
   error,
 } = storeToRefs(player);
 const queuePanel = useViewLayer("queue");
+const sleepPanel = useViewLayer("sleep-timer");
+const sleepChoices = [
+  ...[15, 30, 45, 60].map((minutes) => ({ value: String(minutes), label: `${minutes}分` })),
+  { value: "custom", label: "カスタム" },
+  { value: "track-end", label: "曲終了時に停止" },
+];
+const sleepChoice = ref("");
+const customMinutes = ref("");
+const now = ref(Date.now());
+const sleepSetting = computed(() => {
+  if (sleepChoice.value === "track-end") return "track-end";
+  const minutes = Number(sleepChoice.value === "custom" ? customMinutes.value : sleepChoice.value);
+  return isSleepTimerMinutes(minutes) ? minutes : undefined;
+});
+const sleepStatus = computed(() => {
+  const timer = sleepTimer.value;
+  if (!timer) return "";
+  if (timer.mode === "track-end") return "曲終了時に停止";
+  return `残り ${formatTime(Math.max(0, Math.ceil((timer.deadline - now.value) / 1000)))}`;
+});
+watch(
+  [() => props.open, sleepTimer],
+  ([open, timer], _previous, onCleanup) => {
+    if (!open || timer?.mode !== "duration") return;
+    function refreshCountdown() {
+      now.value = Date.now();
+      player.refreshSleepTimer();
+    }
+    refreshCountdown();
+    const interval = window.setInterval(refreshCountdown, 1000);
+    onCleanup(() => window.clearInterval(interval));
+  },
+  { immediate: true },
+);
+function showSleepPanel(event: MouseEvent) {
+  sleepChoice.value = "";
+  customMinutes.value = "";
+  sleepPanel.show(event.currentTarget as HTMLElement);
+}
+function applySleepTimer() {
+  const setting = sleepSetting.value;
+  if (setting !== undefined && player.setSleepTimer(setting)) sleepPanel.close();
+}
+function cancelSleepTimer() {
+  player.cancelSleepTimer();
+  sleepPanel.close();
+}
+function closeTopPanel() {
+  if (sleepPanel.open.value) sleepPanel.close();
+  else if (queuePanel.open.value) queuePanel.close();
+  else emit("close");
+}
 const dialog = ref<HTMLDialogElement>();
 const closeButton = ref<HTMLButtonElement>();
 const modes: RepeatMode[] = ["off", "all", "one"];
@@ -77,7 +131,7 @@ onBeforeUnmount(hide);
     class="now-playing"
     aria-labelledby="now-playing-label"
     aria-modal="true"
-    @cancel.prevent="queuePanel.open.value ? queuePanel.close() : emit('close')"
+    @cancel.prevent="closeTopPanel"
   >
     <div class="now-playing-content">
       <header class="now-playing-header">
@@ -199,6 +253,85 @@ onBeforeUnmount(hide);
             >キュー ({{ queue.length }})</UButton
           >
         </div>
+        <UButton
+          color="neutral"
+          :variant="sleepTimer ? 'soft' : 'ghost'"
+          icon="i-lucide-timer"
+          class="min-h-11 w-full"
+          aria-haspopup="dialog"
+          :disabled="currentId === null"
+          @click="showSleepPanel"
+        >
+          <span>スリープタイマー</span>
+          <span v-if="sleepStatus" class="ml-auto tabular-nums">{{ sleepStatus }}</span>
+        </UButton>
+        <ActionPanel
+          sheet
+          :portal="false"
+          :open="sleepPanel.open.value"
+          title="スリープタイマー"
+          @close="sleepPanel.close"
+        >
+          <form class="space-y-4" @submit.prevent="applySleepTimer">
+            <p v-if="sleepStatus" class="text-sm font-medium tabular-nums">{{ sleepStatus }}</p>
+            <fieldset>
+              <legend class="mb-2 text-sm font-medium">停止するタイミング</legend>
+              <div class="grid grid-cols-2 gap-2">
+                <label
+                  v-for="choice in sleepChoices"
+                  :key="choice.value"
+                  class="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-default px-3 py-2 text-sm has-checked:border-primary has-focus-visible:outline-2"
+                >
+                  <input
+                    v-model="sleepChoice"
+                    type="radio"
+                    name="sleep-timer-choice"
+                    :value="choice.value"
+                    class="shrink-0 accent-primary"
+                  />
+                  {{ choice.label }}
+                </label>
+              </div>
+            </fieldset>
+            <div v-if="sleepChoice === 'custom'" class="space-y-1">
+              <label for="sleep-timer-minutes" class="block text-sm font-medium">分数</label>
+              <UInput
+                id="sleep-timer-minutes"
+                :model-value="customMinutes"
+                type="number"
+                inputmode="numeric"
+                min="1"
+                :max="MAX_SLEEP_TIMER_MINUTES"
+                step="1"
+                required
+                aria-describedby="sleep-timer-minutes-note"
+                :aria-invalid="customMinutes !== '' && sleepSetting === undefined"
+                :ui="{ base: 'min-h-11' }"
+                @update:model-value="customMinutes = String($event ?? '')"
+              />
+              <p id="sleep-timer-minutes-note" class="text-sm text-muted">
+                1〜{{ MAX_SLEEP_TIMER_MINUTES }}分の整数を入力してください。
+              </p>
+            </div>
+            <p class="text-sm text-muted">
+              画面ロック中や別のアプリを使っている間は、停止が遅れることがあります。再起動や更新でページが再読み込みされると、タイマーは解除されます。
+            </p>
+            <div class="flex flex-wrap justify-end gap-2">
+              <UButton
+                v-if="sleepTimer"
+                type="button"
+                color="neutral"
+                variant="outline"
+                class="min-h-11"
+                @click="cancelSleepTimer"
+                >タイマーを解除</UButton
+              >
+              <UButton type="submit" class="min-h-11" :disabled="sleepSetting === undefined"
+                >設定</UButton
+              >
+            </div>
+          </form>
+        </ActionPanel>
         <!-- The queue must stay inside the native modal dialog's top layer. -->
         <ActionPanel
           sheet
