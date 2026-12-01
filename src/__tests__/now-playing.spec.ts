@@ -434,6 +434,7 @@ describe("Now Playing", () => {
     )!;
     trigger.click();
     const panel = await vi.waitFor(() => openPanel(root));
+    expect(panel.closest("dialog.now-playing")).toBe(root.querySelector("dialog.now-playing"));
     expect(panel.querySelector('[aria-current="true"]')?.textContent).toContain("First song");
     expect(panel.textContent).toContain("Artist");
     history.back();
@@ -503,6 +504,10 @@ describe("track menu and browser history", () => {
     opener.click();
     await tick();
     const menu = await vi.waitFor(() => openPanel(root));
+    const overlays = root.querySelector("#app-overlays")!;
+    expect(menu.parentElement).toBe(overlays);
+    expect(overlays.querySelector('[data-slot="overlay"][data-state="open"]')).not.toBeNull();
+    expect(overlays.closest("[data-page-content]")).toBeNull();
     const next = [...menu.querySelectorAll("button")].find((item) =>
       item.textContent?.includes("次に再生"),
     )!;

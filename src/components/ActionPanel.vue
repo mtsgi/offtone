@@ -2,14 +2,16 @@
 import UModal from "@nuxt/ui/components/Modal.vue";
 
 const closeButton = { "aria-label": "閉じる", class: "size-11 justify-center" };
-defineProps<{ open: boolean; title: string; sheet?: boolean }>();
+withDefaults(defineProps<{ open: boolean; title: string; sheet?: boolean; portal?: boolean }>(), {
+  portal: true,
+});
 defineEmits<{ close: [] }>();
 </script>
 
 <template>
   <UModal
     :open="open"
-    :portal="false"
+    :portal="portal"
     :title="title"
     :close="closeButton"
     :content="{ onCloseAutoFocus: (event: Event) => event.preventDefault() }"
