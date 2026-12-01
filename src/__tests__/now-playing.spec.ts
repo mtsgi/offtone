@@ -1,3 +1,4 @@
+import { deferred } from "./deferred";
 import { navigate, openPanel, tab } from "./navigation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createApp, nextTick, vaporInteropPlugin } from "vue";
@@ -11,6 +12,8 @@ import { usePlayerStore } from "../stores/player";
 import { useLibraryStore } from "../stores/library";
 import { createNowPlayingHistory } from "../lib/now-playing-history";
 import type { Track } from "../lib/library";
+import type { Artwork } from "../lib/artwork-size";
+import { MetadataWorker } from "../lib/metadata-worker";
 
 function track(name: string): Track {
   return {
@@ -26,6 +29,7 @@ let player: ReturnType<typeof usePlayerStore>;
 let audio: HTMLAudioElement;
 let created: ReturnType<typeof vi.fn>;
 let createUrl: ReturnType<typeof vi.fn>;
+let revokeUrl: ReturnType<typeof vi.fn>;
 let systemScheme: EventTarget;
 let systemDark: boolean;
 function button(label: string, within: ParentNode = root) {
@@ -82,7 +86,8 @@ beforeEach(() => {
   vi.stubGlobal("Audio", created);
   createUrl = vi.fn().mockReturnValue("blob:audio");
   URL.createObjectURL = createUrl as typeof URL.createObjectURL;
-  URL.revokeObjectURL = vi.fn();
+  revokeUrl = vi.fn();
+  URL.revokeObjectURL = revokeUrl as typeof URL.revokeObjectURL;
   root = document.createElement("div");
   document.body.append(root);
   const pinia = createPinia();
@@ -527,6 +532,114 @@ describe("Now Playing", () => {
     expect(trigger.textContent?.trim()).toBe("スリープタイマー");
     expect(player.playing).toBe(false);
     expect(createUrl).toHaveBeenCalledOnce();
+  });
+
+  it("reveals decoded artwork for the current track and releases pending URLs on close", async () => {
+    let width = 300;
+    vi.stubGlobal("devicePixelRatio", 2);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, width, width),
+    );
+    const artwork = (width: number) => ({
+      blob: new Blob([String(width)], { type: "image/webp" }),
+      width,
+      height: width,
+    });
+    const first = deferred<Artwork>();
+    const second = deferred<Artwork>();
+    const resized = deferred<Artwork>();
+    const read = vi
+      .spyOn(MetadataWorker.prototype, "readArtwork")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(resized.promise);
+    let nextUrl = 0;
+    createUrl.mockImplementation((blob: Blob) =>
+      blob instanceof File ? "blob:audio" : `blob:detail-${++nextUrl}`,
+    );
+    const details = () => root.querySelectorAll<HTMLImageElement>(".now-playing-art-detail");
+
+    player.setTracks([track("first.mp3"), track("second.mp3")]);
+    await player.playAt(0);
+    player.updateTrackMetadata(player.tracks[0]!, {}, "blob:thumbnail-first");
+    player.updateTrackMetadata(player.tracks[1]!, {}, "blob:thumbnail-second");
+    await tick();
+    expect(read).not.toHaveBeenCalled();
+
+    miniPlayerButton().click();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledWith(expect.any(File), 768));
+    expect(root.querySelector("dialog img")?.getAttribute("src")).toBe("blob:thumbnail-first");
+    first.resolve(artwork(768));
+    await vi.waitFor(() => expect(details()).toHaveLength(1));
+    const firstImage = details()[0]!;
+    expect(firstImage.hasAttribute("data-ready")).toBe(false);
+    const staleDecode = deferred<void>();
+    Object.defineProperty(firstImage, "decode", { value: () => staleDecode.promise });
+    firstImage.dispatchEvent(new Event("load"));
+
+    await player.playAt(1);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    staleDecode.resolve();
+    await tick();
+    expect(details()).toHaveLength(0);
+    expect(revokeUrl).toHaveBeenCalledWith("blob:detail-1");
+    expect(root.querySelector("dialog img")?.getAttribute("src")).toBe("blob:thumbnail-second");
+
+    second.resolve(artwork(768));
+    await vi.waitFor(() => expect(details()).toHaveLength(1));
+    const secondImage = details()[0]!;
+    const decode = deferred<void>();
+    Object.defineProperty(secondImage, "decode", { value: () => decode.promise });
+    secondImage.dispatchEvent(new Event("load"));
+    await tick();
+    expect(secondImage.hasAttribute("data-ready")).toBe(false);
+    decode.resolve();
+    await vi.waitFor(() => expect(details()[0]?.hasAttribute("data-ready")).toBe(true));
+    expect(details()[0]).toBe(secondImage);
+    expect(root.querySelector("footer img")?.getAttribute("src")).toBe("blob:thumbnail-second");
+
+    // Both features share Now Playing: setting the timer must not reload the cover or audio.
+    const dialog = root.querySelector<HTMLDialogElement>("dialog.now-playing")!;
+    const sleepTrigger = [...dialog.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("スリープタイマー"),
+    )!;
+    const currentQueue = player.queue;
+    sleepTrigger.click();
+    const sleepPanel = await vi.waitFor(() => openPanel(dialog));
+    expect(sleepPanel.closest("dialog.now-playing")).toBe(dialog);
+    sleepPanel.querySelector<HTMLInputElement>('input[type="radio"][value="15"]')!.click();
+    await tick();
+    sleepPanel.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await vi.waitFor(() => expect(player.sleepTimer?.mode).toBe("duration"));
+    await vi.waitFor(() =>
+      expect(dialog.querySelector('[role="dialog"][data-state="open"]')).toBeNull(),
+    );
+    expect(details()[0]).toBe(secondImage);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(audio.src).toBe("blob:audio");
+    expect(player.playing).toBe(true);
+    expect(player.queue).toBe(currentQueue);
+
+    width = 450;
+    window.dispatchEvent(new Event("resize"));
+    await vi.waitFor(() => expect(read).toHaveBeenLastCalledWith(expect.any(File), 1024));
+    expect(details()[0]).toBe(secondImage);
+    resized.resolve(artwork(1024));
+    await vi.waitFor(() => expect(details()).toHaveLength(2));
+    const largerImage = details()[1]!;
+    const delayedDecode = deferred<void>();
+    Object.defineProperty(largerImage, "decode", { value: () => delayedDecode.promise });
+    largerImage.dispatchEvent(new Event("load"));
+    button("再生中の画面を閉じる").click();
+    await vi.waitFor(() => expect(details()).toHaveLength(0));
+    delayedDecode.resolve();
+    await tick();
+    expect(revokeUrl).toHaveBeenCalledWith("blob:detail-2");
+    expect(revokeUrl).toHaveBeenCalledWith("blob:detail-3");
+    expect(audio.src).toBe("blob:audio");
+    expect(player.playing).toBe(true);
+    expect(player.sleepTimer?.mode).toBe("duration");
+    player.cancelSleepTimer();
   });
 
   it("keeps play separate and reflects metadata, artwork, tracks and controls", async () => {

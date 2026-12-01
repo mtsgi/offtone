@@ -1,3 +1,4 @@
+import type { Artwork, ArtworkEdge } from "./artwork-size";
 import type { MetadataRequest, MetadataResponse } from "../workers/metadata-protocol";
 
 /** One worker, one file at a time. Cancellation terminates even a stuck parser. */
@@ -6,7 +7,21 @@ export class MetadataWorker {
   private pending: { reject: (cause: Error) => void } | undefined;
   private nextId = 0;
 
-  parse(file: File): Promise<Extract<MetadataResponse, { metadata: unknown }>> {
+  async parse(file: File): Promise<Extract<MetadataResponse, { metadata: unknown }>> {
+    const response = await this.request({ file });
+    if ("metadata" in response) return response;
+    throw new Error("Expected a metadata response");
+  }
+
+  async readArtwork(file: File, artworkEdge: ArtworkEdge): Promise<Artwork | undefined> {
+    const response = await this.request({ file, artworkEdge });
+    if ("cover" in response) return response.cover;
+    throw new Error("Expected an artwork response");
+  }
+
+  private request(
+    request: Omit<MetadataRequest, "id">,
+  ): Promise<Exclude<MetadataResponse, { error: unknown }>> {
     if (this.pending) return Promise.reject(new Error("Worker is busy"));
     try {
       this.worker ??= new Worker(new URL("../workers/metadata.worker.ts", import.meta.url), {
@@ -34,7 +49,7 @@ export class MetadataWorker {
         };
         worker.onmessageerror = () => this.stop();
         try {
-          worker.postMessage({ id, file } satisfies MetadataRequest);
+          worker.postMessage({ id, ...request } satisfies MetadataRequest);
         } catch (error) {
           clearTimeout(timer);
           this.pending = undefined;
