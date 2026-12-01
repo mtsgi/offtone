@@ -104,6 +104,7 @@ export const usePlayerStore = defineStore("player", () => {
   const duration = computed(() => state.value.duration);
   const seeking = computed(() => state.value.seeking);
   const volume = computed(() => state.value.volume);
+  const sleepTimer = computed(() => state.value.sleepTimer);
 
   // Each track is independently reactive; file handles remain unproxied. Queue entries
   // refer to the same objects, so presentation changes do not rebuild the queue.
@@ -171,6 +172,7 @@ export const usePlayerStore = defineStore("player", () => {
     duration,
     seeking,
     volume,
+    sleepTimer,
     setTracks,
     updateTracks,
     resolveTrack: player.resolveTrack,
@@ -193,5 +195,8 @@ export const usePlayerStore = defineStore("player", () => {
     moveQueue: player.moveQueue,
     seek: player.seek,
     setVolume: player.setVolume,
+    setSleepTimer: player.setSleepTimer,
+    cancelSleepTimer: player.cancelSleepTimer,
+    refreshSleepTimer: player.refreshSleepTimer,
   };
 });

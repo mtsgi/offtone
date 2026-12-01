@@ -13,6 +13,15 @@ export interface QueueEntry {
   readonly playlistEntryId?: PlaylistEntryId;
 }
 export type RepeatMode = "off" | "all" | "one";
+export type SleepTimer =
+  | { readonly mode: "duration"; readonly deadline: number }
+  | { readonly mode: "track-end"; readonly entryId: number };
+export const MAX_SLEEP_TIMER_MINUTES = 180;
+
+export function isSleepTimerMinutes(minutes: number): boolean {
+  return Number.isInteger(minutes) && minutes >= 1 && minutes <= MAX_SLEEP_TIMER_MINUTES;
+}
+
 export interface PlaybackState {
   readonly tracks: Track[];
   /** Index in the library, retained for existing callers. */
@@ -28,6 +37,7 @@ export interface PlaybackState {
   readonly duration: number | null;
   readonly seeking: boolean;
   readonly volume: number;
+  readonly sleepTimer: SleepTimer | null;
 }
 type PlaybackListener = (state: PlaybackState) => void;
 
@@ -57,6 +67,7 @@ export function createPlayer(
     duration: null,
     seeking: false,
     volume: audio.volume,
+    sleepTimer: null,
   };
   const listeners = new Set<PlaybackListener>();
   // Keep relative paths scoped to this library, even before it has a persistent root ID.
@@ -69,6 +80,9 @@ export function createPlayer(
   let edited = false;
   let resumePosition: number | undefined;
   let metadataKey: string | null | undefined;
+  let sleepTimeout: ReturnType<typeof setTimeout> | undefined;
+  let sleepStop: SleepTimer["mode"] | undefined;
+  let endedWhilePlaying = false;
   const currentEntry = () => state.queue.find((entry) => entry.id === state.currentId);
   const currentTrack = () => currentEntry()?.track;
   const log = (event: Parameters<typeof diagnostics.record>[0], cause?: unknown) => {
@@ -114,11 +128,16 @@ export function createPlayer(
     }
   }
   function update(changes: Partial<PlaybackState>): void {
-    state = { ...state, ...changes };
+    const next = { ...state, ...changes };
+    if (next.sleepTimer?.mode === "track-end" && next.sleepTimer.entryId !== next.currentId)
+      next.sleepTimer = null;
+    state = next;
     syncMedia();
     for (const listener of listeners) listener(state);
   }
   function clearSource(): void {
+    sleepStop = undefined;
+    endedWhilePlaying = false;
     history?.finish();
     const url = objectUrl;
     objectUrl = undefined;
@@ -157,6 +176,7 @@ export function createPlayer(
   }
   function setTracks(tracks: Track[]): void {
     cancelSelection();
+    clearSleepTimeout();
     libraryTracks = new WeakSet(tracks);
     edited = false;
     const queue = tracks.map(makeEntry);
@@ -167,6 +187,7 @@ export function createPlayer(
       currentId: null,
       index: -1,
       error: "",
+      sleepTimer: null,
       ...stopped,
     });
   }
@@ -194,6 +215,7 @@ export function createPlayer(
       : queue.map((entry) => entry.id);
     const currentId = saved.current === null ? null : (entries[saved.current]?.id ?? null);
     cancelSelection();
+    clearSleepTimeout();
     edited = saved.edited;
     if (currentId !== null && saved.position > 0) resumePosition = saved.position;
     if (saved.volume !== undefined) audio.volume = saved.volume;
@@ -208,6 +230,7 @@ export function createPlayer(
       shuffle: saved.shuffle,
       repeat: saved.repeat,
       volume: audio.volume,
+      sleepTimer: null,
     });
   }
   function updateTracks(tracks: Track[]): void {
@@ -312,8 +335,13 @@ export function createPlayer(
     queue.splice(to, 0, entry!);
     update({ queue, order: state.shuffle ? state.order : queue.map((item) => item.id) });
   }
-  async function playSelection(id: number, replacement?: QueueEntry[]): Promise<void> {
+  async function playSelection(
+    id: number,
+    replacement?: QueueEntry[],
+    automatic = false,
+  ): Promise<void> {
     if (disposed || !(replacement ?? state.queue).some((entry) => entry.id === id)) return;
+    if (expireSleepTimer() && automatic) return;
     log("play-request");
     const run = ++generation;
     pending = true;
@@ -349,28 +377,34 @@ export function createPlayer(
       try {
         const file = await entry.track.handle.getFile();
         reading = false;
-        if (run !== generation) return;
+        if (run !== generation || expireSleepTimer()) return;
         objectUrl = URL.createObjectURL(file);
         audio.src = objectUrl;
         await audio.play();
-        if (run !== generation) return;
+        if (run !== generation || expireSleepTimer()) return;
         pending = false;
         updatePosition();
         return;
       } catch (cause) {
-        if (run !== generation) return;
+        if (run !== generation || expireSleepTimer()) return;
         log(reading ? "read-failure" : "play-failure", cause);
+        const sleepTimer = state.sleepTimer?.mode === "track-end" ? null : state.sleepTimer;
         if (objectUrl && cause instanceof DOMException && cause.name === "NotAllowedError") {
           pending = false;
           update({
             playing: false,
+            sleepTimer,
             error: "再生を開始できませんでした。再生ボタンを押してください。",
           });
           return;
         }
         resumePosition = undefined;
         clearSource();
-        update({ ...stopped, error: `「${entry.track.name}」を再生できませんでした。` });
+        update({
+          ...stopped,
+          sleepTimer,
+          error: `「${entry.track.name}」を再生できませんでした。`,
+        });
         const position = state.order.indexOf(candidate);
         candidate = state.order[position + 1];
       }
@@ -415,27 +449,90 @@ export function createPlayer(
       update({ ...stopped, currentTime: resumePosition ?? 0 });
     } else audio.pause();
   }
+  function clearSleepTimeout(): void {
+    clearTimeout(sleepTimeout);
+    sleepTimeout = undefined;
+  }
+  function scheduleSleepTimeout(deadline: number): void {
+    // A clock adjustment can move the remaining time beyond the timeout limit.
+    const delay = Math.min(2_147_483_647, Math.max(0, deadline - Date.now()));
+    sleepTimeout = setTimeout(() => {
+      if (state.sleepTimer?.mode !== "duration" || state.sleepTimer.deadline !== deadline) return;
+      if (!expireSleepTimer()) scheduleSleepTimeout(deadline);
+    }, delay);
+  }
+  function setSleepTimer(setting: number | "track-end"): boolean {
+    if (disposed || state.currentId === null) return false;
+    if (setting !== "track-end" && !isSleepTimerMinutes(setting)) return false;
+    expireSleepTimer();
+    clearSleepTimeout();
+    if (setting === "track-end") {
+      update({ sleepTimer: { mode: "track-end", entryId: state.currentId } });
+    } else {
+      const deadline = Date.now() + setting * 60_000;
+      scheduleSleepTimeout(deadline);
+      update({ sleepTimer: { mode: "duration", deadline } });
+    }
+    return true;
+  }
+  function cancelSleepTimer(): void {
+    if (!state.sleepTimer) return;
+    clearSleepTimeout();
+    update({ sleepTimer: null });
+  }
+  function expireSleepTimer(): boolean {
+    const timer = state.sleepTimer;
+    if (timer?.mode !== "duration" || Date.now() < timer.deadline) return false;
+    clearSleepTimeout();
+    // A play promise can still be pending after the loaded source has started.
+    // Keep that source and invalidate the promise so we can save its actual position.
+    if (pending && objectUrl && !audio.paused) {
+      generation++;
+      pending = false;
+    }
+    if (pending || (objectUrl && !audio.paused)) pause();
+    // The final timeupdate can arrive before ended. Keep the latter from advancing.
+    if (objectUrl && sleepStop !== "track-end") sleepStop = "duration";
+    updatePosition();
+    update({ playing: false, sleepTimer: null });
+    return true;
+  }
   async function toggle(): Promise<void> {
     if (disposed) return;
-    if (state.playing || pending) pause();
-    else if (state.currentId === null || !objectUrl) {
+    if (state.playing || pending) {
+      if (!expireSleepTimer()) pause();
+      return;
+    }
+    expireSleepTimer();
+    if (state.currentId === null || !objectUrl || sleepStop === "track-end") {
       const id = state.currentId ?? state.order[0];
+      if (
+        sleepStop === "track-end" &&
+        state.duration !== null &&
+        state.currentTime < state.duration
+      )
+        resumePosition = state.currentTime;
       if (id !== undefined && id !== null) await playId(id);
     } else {
+      sleepStop = undefined;
       log("play-request");
       const run = ++generation;
       pending = true;
       try {
         await audio.play();
-        if (run === generation) {
+        if (run === generation && !expireSleepTimer()) {
           pending = false;
           updatePosition();
         }
       } catch (cause) {
-        if (run !== generation) return;
+        if (run !== generation || expireSleepTimer()) return;
         log("play-failure", cause);
         pending = false;
-        update({ playing: false, error: "再生を開始できませんでした。もう一度お試しください。" });
+        update({
+          playing: false,
+          sleepTimer: state.sleepTimer?.mode === "track-end" ? null : state.sleepTimer,
+          error: "再生を開始できませんでした。もう一度お試しください。",
+        });
       }
     }
   }
@@ -446,12 +543,12 @@ export function createPlayer(
   function advance(automatic = false): void {
     if (state.currentId === null) return;
     if (automatic && state.repeat === "one") {
-      void playId(state.currentId);
+      void playSelection(state.currentId, undefined, true);
       return;
     }
     const pos = state.order.indexOf(state.currentId);
     const id = state.order[pos + 1] ?? (state.repeat === "all" ? state.order[0] : undefined);
-    if (id !== undefined) void playId(id);
+    if (id !== undefined) void playSelection(id, undefined, automatic);
     else if (automatic) update({ playing: false });
   }
   function next(): void {
@@ -504,28 +601,41 @@ export function createPlayer(
       update({ duration, currentTime, seeking: audio.seeking });
   }
   function onPlay(): void {
+    endedWhilePlaying = false;
+    if (expireSleepTimer()) return;
     if (objectUrl && !audio.paused) update({ playing: true });
   }
   function onPause(): void {
     if (!objectUrl || !audio.paused) return;
+    if (audio.ended && state.playing) endedWhilePlaying = true;
     updatePosition();
     update({ playing: false });
   }
   function onEnded(): void {
-    if (objectUrl && !pending && audio.ended) advance(true);
+    if (!objectUrl || pending || !audio.ended || sleepStop || expireSleepTimer()) return;
+    if (state.sleepTimer?.mode === "track-end") {
+      if (!state.playing && !endedWhilePlaying) return;
+      sleepStop = "track-end";
+      audio.pause();
+      updatePosition();
+      update({ playing: false, sleepTimer: null });
+      return;
+    }
+    advance(true);
   }
   function onError(): void {
     const track = currentTrack();
-    if (!track || !objectUrl || !audio.error) return;
+    if (!track || !objectUrl || !audio.error || sleepStop || expireSleepTimer()) return;
     cancelSelection();
     update({
       ...stopped,
+      sleepTimer: state.sleepTimer?.mode === "track-end" ? null : state.sleepTimer,
       error: `「${track.name}」を再生できませんでした。`,
     });
     // Error recovery never repeats a broken file.
     const pos = state.order.indexOf(state.currentId ?? -1);
     const id = state.order[pos + 1];
-    if (id !== undefined) void playId(id);
+    if (id !== undefined) void playSelection(id, undefined, true);
   }
   const diagnosticEvents = [
     "play",
@@ -541,10 +651,15 @@ export function createPlayer(
   const onVisibility = () => {
     log("visibilitychange");
     history?.progress();
-    updatePosition();
+    onPositionEvent();
   };
+  function onPositionEvent(): void {
+    if (!expireSleepTimer()) updatePosition();
+  }
   for (const event of diagnosticEvents) audio.addEventListener(event, onDiagnosticEvent);
   document.addEventListener("visibilitychange", onVisibility);
+  document.addEventListener("resume", expireSleepTimer);
+  window.addEventListener("pageshow", expireSleepTimer);
   audio.addEventListener("play", onPlay);
   audio.addEventListener("pause", onPause);
   audio.addEventListener("ended", onEnded);
@@ -556,7 +671,7 @@ export function createPlayer(
     "seeking",
     "seeked",
   ] as const;
-  for (const event of positionEvents) audio.addEventListener(event, updatePosition);
+  for (const event of positionEvents) audio.addEventListener(event, onPositionEvent);
   const actions: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
     [
       "play",
@@ -620,11 +735,14 @@ export function createPlayer(
     generation++;
     disposed = true;
     pending = false;
+    clearSleepTimeout();
     clearSource();
     history?.dispose();
     for (const event of diagnosticEvents) audio.removeEventListener(event, onDiagnosticEvent);
-    for (const event of positionEvents) audio.removeEventListener(event, updatePosition);
+    for (const event of positionEvents) audio.removeEventListener(event, onPositionEvent);
     document.removeEventListener("visibilitychange", onVisibility);
+    document.removeEventListener("resume", expireSleepTimer);
+    window.removeEventListener("pageshow", expireSleepTimer);
     audio.removeEventListener("play", onPlay);
     audio.removeEventListener("pause", onPause);
     audio.removeEventListener("ended", onEnded);
@@ -653,7 +771,7 @@ export function createPlayer(
     refreshMetadata: syncMedia,
     refreshPosition() {
       history?.progress();
-      updatePosition();
+      onPositionEvent();
     },
     playAt,
     playAlbum: playTrackList,
@@ -671,6 +789,9 @@ export function createPlayer(
     moveQueue,
     seek,
     setVolume,
+    setSleepTimer,
+    cancelSleepTimer,
+    refreshSleepTimer: expireSleepTimer,
     dispose,
   };
 }

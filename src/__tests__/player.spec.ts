@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createPlayer } from "../lib/player";
 import type { Track } from "../lib/library";
 import { readSavedPlayback } from "../lib/playback-session";
@@ -56,6 +56,210 @@ beforeEach(() => {
   revokeObjectURL.mockReset();
   URL.createObjectURL = createObjectURL;
   URL.revokeObjectURL = revokeObjectURL;
+});
+
+describe("sleep timer", () => {
+  const start = Date.UTC(2026, 0, 1);
+  let audio: HTMLAudioElement;
+  let player: ReturnType<typeof createPlayer>;
+  let first: Track;
+  let second: Track;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    audio = audioElement();
+    Object.defineProperty(audio, "duration", { value: 120 });
+    player = createPlayer(audio);
+    first = track("first.mp3");
+    second = track("second.mp3");
+    player.setTracks([first, second]);
+  });
+
+  afterEach(() => {
+    player.dispose();
+    vi.useRealTimers();
+  });
+
+  it("pauses at its deadline, preserving the actual position and queue for manual resume", async () => {
+    await player.playAt(0);
+    player.setShuffle(true);
+    player.setRepeat("all");
+    const { currentId, queue, order } = player.getState();
+    expect(player.setSleepTimer(1)).toBe(true);
+    vi.advanceTimersByTime(59_999);
+    expect(player.getState().playing).toBe(true);
+    audio.currentTime = 37;
+    vi.advanceTimersByTime(1);
+    expect(player.getState()).toMatchObject({
+      sleepTimer: null,
+      currentId,
+      currentTime: 37,
+      playing: false,
+      shuffle: true,
+      repeat: "all",
+    });
+    expect(player.getState().queue).toBe(queue);
+    expect(player.getState().order).toBe(order);
+    expect(player.capturePlayback("root").position).toBe(37);
+    await player.toggle();
+    expect(player.getState()).toMatchObject({ currentId, currentTime: 37, playing: true });
+    expect(createObjectURL).toHaveBeenCalledOnce();
+  });
+
+  it("validates, replaces and cancels a deadline, then consumes an expired timer while paused", async () => {
+    expect(player.setSleepTimer(15)).toBe(false);
+    await player.playAt(0);
+    expect(player.setSleepTimer(1)).toBe(true);
+    for (const invalid of [0, 1.5, 181, Infinity, NaN])
+      expect(player.setSleepTimer(invalid)).toBe(false);
+    vi.advanceTimersByTime(30_000);
+    expect(player.setSleepTimer(2)).toBe(true);
+    vi.advanceTimersByTime(30_000);
+    expect(player.getState().sleepTimer).toEqual({ mode: "duration", deadline: start + 150_000 });
+    player.cancelSleepTimer();
+    vi.advanceTimersByTime(120_000);
+    expect(player.getState()).toMatchObject({ sleepTimer: null, playing: true });
+
+    await player.toggle();
+    player.setSleepTimer(1);
+    vi.advanceTimersByTime(60_000);
+    expect(player.getState()).toMatchObject({ sleepTimer: null, playing: false });
+    await player.toggle();
+    expect(player.getState().playing).toBe(true);
+  });
+
+  it("uses the same absolute deadline after clock changes and page restoration", async () => {
+    await player.playAt(0);
+    player.setSleepTimer(1);
+    vi.advanceTimersByTime(30_000);
+    vi.setSystemTime(start + 15_000);
+    vi.advanceTimersByTime(30_000);
+    expect(player.getState()).toMatchObject({
+      playing: true,
+      sleepTimer: { deadline: start + 60_000 },
+    });
+
+    vi.setSystemTime(start + 90_000);
+    window.dispatchEvent(new Event("pageshow"));
+    expect(player.getState()).toMatchObject({ playing: false, sleepTimer: null });
+    await player.toggle();
+    vi.advanceTimersByTime(60_000);
+    expect(player.getState().playing).toBe(true);
+  });
+
+  it.each(["timeupdate", "ended"])(
+    "blocks automatic advancement when %s notices an expired deadline",
+    async (event) => {
+      await player.playAt(0);
+      const { currentId } = player.getState();
+      const readNext = vi.spyOn(second.handle, "getFile");
+      player.setRepeat("all");
+      player.setSleepTimer(1);
+      vi.setSystemTime(start + 60_000);
+      audio.currentTime = 120;
+      if (event === "timeupdate") audio.dispatchEvent(new Event("timeupdate"));
+      ended(audio);
+      expect(player.getState()).toMatchObject({
+        currentId,
+        playing: false,
+        currentTime: 120,
+        sleepTimer: null,
+      });
+      expect(readNext).not.toHaveBeenCalled();
+    },
+  );
+
+  it("prevents a pending file read from starting audio after expiry", async () => {
+    const play = vi.spyOn(audio, "play");
+    await player.playAt(0);
+    const read = deferred<File>();
+    vi.spyOn(second.handle, "getFile").mockReturnValueOnce(read.promise);
+    player.setSleepTimer(1);
+    const selecting = player.playAt(1);
+    vi.setSystemTime(start + 60_000);
+    read.resolve(new File(["audio"], second.name));
+    await selecting;
+    expect(player.getState()).toMatchObject({ index: 1, playing: false, sleepTimer: null });
+    expect(play).toHaveBeenCalledOnce();
+    await player.toggle();
+    expect(player.getState()).toMatchObject({ index: 1, playing: true });
+  });
+
+  it("keeps a duration timer across queue replacements and rescans until switching folders", async () => {
+    await player.playAt(0);
+    player.setSleepTimer(1);
+    const { sleepTimer } = player.getState();
+    await player.playPlaylist([second, first]);
+    player.updateTracks([track(first.path), track(second.path)]);
+    expect(player.getState().sleepTimer).toBe(sleepTimer);
+    player.setTracks([track("different-folder.mp3")]);
+    expect(player.getState().sleepTimer).toBeNull();
+    await player.playAt(0);
+    vi.advanceTimersByTime(60_000);
+    expect(player.getState().playing).toBe(true);
+  });
+
+  it.each(["one", "all"] as const)(
+    "stops the selected entry before repeat %s even after a pause",
+    async (repeat) => {
+      const readFirst = vi.spyOn(first.handle, "getFile");
+      const readNext = vi.spyOn(second.handle, "getFile");
+      await player.playAt(0);
+      await player.toggle();
+      player.setSleepTimer("track-end");
+      player.setShuffle(true);
+      player.setRepeat(repeat);
+      const { currentId, queue, order } = player.getState();
+      player.seek(120);
+      ended(audio);
+      expect(player.getState()).toMatchObject({ currentId, sleepTimer: { mode: "track-end" } });
+
+      audio.currentTime = 35;
+      await player.toggle();
+      player.seek(120);
+      Object.defineProperty(audio, "ended", { configurable: true, value: true });
+      audio.pause(); // At a natural end the browser emits pause before ended.
+      ended(audio);
+      expect(player.getState()).toMatchObject({
+        currentId,
+        currentTime: 120,
+        playing: false,
+        repeat,
+        shuffle: true,
+        sleepTimer: null,
+      });
+      expect(player.getState().queue).toBe(queue);
+      expect(player.getState().order).toBe(order);
+      expect(readNext).not.toHaveBeenCalled();
+      expect(readFirst).toHaveBeenCalledOnce();
+      audio.currentTime = 0; // jsdom's mocked media load does not reset the element position.
+      await player.toggle();
+      expect(player.getState()).toMatchObject({ currentId, currentTime: 0, playing: true });
+      expect(readFirst).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("binds song end to the selected occurrence and clears it on removal or playback failure", async () => {
+    const readNext = vi.spyOn(second.handle, "getFile");
+    await player.playTrackList([first, first, second]);
+    const [entry, duplicate] = player.getState().queue;
+    player.setSleepTimer("track-end");
+    await player.playId(entry!.id);
+    expect(player.getState().sleepTimer).toEqual({ mode: "track-end", entryId: entry!.id });
+    await player.playId(duplicate!.id);
+    expect(player.getState().sleepTimer).toBeNull();
+
+    player.setSleepTimer("track-end");
+    player.removeFromQueue(duplicate!.id);
+    expect(player.getState().sleepTimer).toBeNull();
+    await player.playId(entry!.id);
+    player.setSleepTimer("track-end");
+    Object.defineProperty(audio, "error", { value: { code: 3 } });
+    audio.dispatchEvent(new Event("error"));
+    expect(player.getState()).toMatchObject({ index: 1, sleepTimer: null });
+    expect(readNext).toHaveBeenCalledOnce();
+  });
 });
 
 describe("album playback", () => {

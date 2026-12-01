@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createPinia, disposePinia } from "pinia";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { trackId } from "../lib/catalog";
 import type { Track } from "../lib/library";
 import * as historyDatabase from "../lib/play-history";
 import { createPwaUpdate } from "../lib/pwa-update";
+import { loadPlayback } from "../lib/storage";
 import { usePlayHistoryStore } from "../stores/play-history";
 import { usePlayerStore } from "../stores/player";
 
@@ -48,6 +50,7 @@ function setup(beforeReload?: () => Promise<void>) {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("PWA updates", () => {
@@ -121,6 +124,77 @@ describe("PWA updates", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(reload).toHaveBeenCalledOnce();
     updater.dispose();
+  });
+
+  it("restores queue and position after an update without restoring an active sleep timer", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    vi.stubGlobal(
+      "URL",
+      class extends URL {
+        static createObjectURL() {
+          return "blob:track";
+        }
+        static revokeObjectURL() {}
+      },
+    );
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(120);
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async function (
+      this: HTMLMediaElement,
+    ) {
+      Object.defineProperty(this, "paused", { configurable: true, value: false });
+      this.dispatchEvent(new Event("play"));
+    });
+    const tracks: Track[] = ["a.mp3", "b.mp3"].map((path) => ({
+      name: path,
+      path,
+      handle: { getFile: async () => new File(["audio"], path) } as FileSystemFileHandle,
+    }));
+    const rootId = "root-id";
+    const original = createPinia();
+    const player = usePlayerStore(original);
+    const { updater, callbacks, changeController, reload } = setup(player.flushPlayback);
+    vi.useRealTimers();
+
+    player.setTracks(tracks);
+    await player.restorePlayback(rootId);
+    await player.playTrackList([player.tracks[1]!, player.tracks[0]!]);
+    player.setShuffle(true);
+    player.setRepeat("one");
+    player.seek(40);
+    player.setSleepTimer(15);
+    expect(player.sleepTimer).toMatchObject({ mode: "duration" });
+    callbacks.onNeedRefresh();
+    updater.requestUpdate(true);
+    updater.confirmUpdate();
+    changeController();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+    const saved = await loadPlayback(rootId);
+    expect(saved).toMatchObject({
+      position: 40,
+      shuffle: true,
+      repeat: "one",
+    });
+    expect(saved).not.toHaveProperty("sleepTimer");
+    updater.dispose();
+    disposePinia(original);
+
+    const reopened = createPinia();
+    const restored = usePlayerStore(reopened);
+    restored.setTracks(tracks);
+    await restored.restorePlayback(rootId);
+    expect(restored.queue.map(({ track }) => track.path)).toEqual(["b.mp3", "a.mp3"]);
+    expect(restored.current?.path).toBe("b.mp3");
+    expect(restored).toMatchObject({
+      currentTime: 40,
+      playing: false,
+      shuffle: true,
+      repeat: "one",
+      sleepTimer: null,
+    });
+    disposePinia(reopened);
   });
 
   it.each([false, true])(
