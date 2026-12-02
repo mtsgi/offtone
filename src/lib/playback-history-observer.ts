@@ -8,6 +8,7 @@ export function observePlaybackHistory(audio: HTMLAudioElement, begin: BeginHist
   let listened = 0;
   let position: number | undefined;
   let rate = 1;
+  let outputAvailable = true;
 
   function sample() {
     if (!qualify || position === undefined || audio.seeking || audio.error) return;
@@ -26,7 +27,8 @@ export function observePlaybackHistory(audio: HTMLAudioElement, begin: BeginHist
   }
 
   function resume() {
-    if (!qualify || audio.paused || audio.seeking || audio.ended || audio.error) return;
+    if (!outputAvailable || !qualify || audio.paused || audio.seeking || audio.ended || audio.error)
+      return;
     position ??= audio.currentTime;
     rate = audio.playbackRate;
   }
@@ -71,7 +73,10 @@ export function observePlaybackHistory(audio: HTMLAudioElement, begin: BeginHist
       if (audio.ended) finish();
     },
   };
-  for (const [type, handler] of Object.entries(events)) audio.addEventListener(type, handler);
+  function listen(method: "addEventListener" | "removeEventListener") {
+    for (const [type, handler] of Object.entries(events)) audio[method](type, handler);
+  }
+  listen("addEventListener");
 
   return {
     start(track: Track) {
@@ -81,9 +86,20 @@ export function observePlaybackHistory(audio: HTMLAudioElement, begin: BeginHist
     },
     progress,
     finish,
+    replaceAudio(next: HTMLAudioElement) {
+      suspend();
+      listen("removeEventListener");
+      audio = next;
+      listen("addEventListener");
+    },
+    setOutputAvailable(available: boolean) {
+      if (outputAvailable === available) return;
+      outputAvailable = available;
+      if (available) resume();
+      else suspend();
+    },
     dispose() {
-      for (const [type, handler] of Object.entries(events))
-        audio.removeEventListener(type, handler);
+      listen("removeEventListener");
     },
   };
 }

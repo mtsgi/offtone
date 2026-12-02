@@ -12,6 +12,7 @@ import ActionPanel from "./ActionPanel.vue";
 import { useViewLayer } from "../composables/view-layer";
 import { trackArtist, trackTitle } from "../lib/music-catalog";
 import FavoriteToggle from "./FavoriteToggle.vue";
+import EqualizerControls from "./EqualizerControls.vue";
 
 const props = defineProps<{ open: boolean; rootRevision: number }>();
 const emit = defineEmits<{ close: [] }>();
@@ -28,10 +29,12 @@ const {
   duration,
   volume,
   sleepTimer,
+  audioRoute,
   error,
 } = storeToRefs(player);
 const queuePanel = useViewLayer("queue");
 const sleepPanel = useViewLayer("sleep-timer");
+const equalizerPanel = useViewLayer("equalizer");
 const sleepChoices = [
   ...[15, 30, 45, 60].map((minutes) => ({ value: String(minutes), label: `${minutes}分` })),
   { value: "custom", label: "カスタム" },
@@ -79,7 +82,8 @@ function cancelSleepTimer() {
   sleepPanel.close();
 }
 function closeTopPanel() {
-  if (sleepPanel.open.value) sleepPanel.close();
+  if (equalizerPanel.open.value) equalizerPanel.close();
+  else if (sleepPanel.open.value) sleepPanel.close();
   else if (queuePanel.open.value) queuePanel.close();
   else emit("close");
 }
@@ -265,6 +269,24 @@ onBeforeUnmount(hide);
           <span>スリープタイマー</span>
           <span v-if="sleepStatus" class="ml-auto tabular-nums">{{ sleepStatus }}</span>
         </UButton>
+        <UButton
+          color="neutral"
+          :variant="audioRoute === 'equalizer' ? 'soft' : 'ghost'"
+          icon="i-lucide-sliders-horizontal"
+          class="min-h-11 w-full"
+          aria-haspopup="dialog"
+          @click="equalizerPanel.show($event.currentTarget as HTMLElement)"
+          >イコライザー</UButton
+        >
+        <ActionPanel
+          sheet
+          :portal="false"
+          :open="equalizerPanel.open.value"
+          title="イコライザー"
+          @close="equalizerPanel.close"
+        >
+          <EqualizerControls v-if="equalizerPanel.open.value" />
+        </ActionPanel>
         <ActionPanel
           sheet
           :portal="false"

@@ -4,6 +4,8 @@ import { trackId, type RootId } from "./catalog";
 import { capturePlayback, type SavedPlayback } from "./playback-session";
 import { observePlaybackHistory, type BeginHistoryAttempt } from "./playback-history-observer";
 import type { PlaylistEntryId } from "./playlists";
+import { DEFAULT_EQUALIZER, type EqualizerSettings } from "./equalizer";
+import { createAudioProcessing, type AudioRoute } from "./audio-processing";
 
 type PlayablePlaylistEntry = { id: PlaylistEntryId; track: Track };
 
@@ -38,6 +40,7 @@ export interface PlaybackState {
   readonly seeking: boolean;
   readonly volume: number;
   readonly sleepTimer: SleepTimer | null;
+  readonly audioRoute: AudioRoute;
 }
 type PlaybackListener = (state: PlaybackState) => void;
 
@@ -47,10 +50,12 @@ const stopped = {
   duration: null,
   seeking: false,
 } as const;
+const PLAY_RETRY_ERROR = "再生を開始できませんでした。もう一度お試しください。";
 
 export function createPlayer(
   audio: HTMLAudioElement = new Audio(),
   beginHistoryAttempt?: BeginHistoryAttempt,
+  initialEqualizer = DEFAULT_EQUALIZER,
 ) {
   const history = beginHistoryAttempt && observePlaybackHistory(audio, beginHistoryAttempt);
   let state: PlaybackState = {
@@ -68,6 +73,7 @@ export function createPlayer(
     seeking: false,
     volume: audio.volume,
     sleepTimer: null,
+    audioRoute: "native",
   };
   const listeners = new Set<PlaybackListener>();
   // Keep relative paths scoped to this library, even before it has a persistent root ID.
@@ -82,7 +88,13 @@ export function createPlayer(
   let metadataKey: string | null | undefined;
   let sleepTimeout: ReturnType<typeof setTimeout> | undefined;
   let sleepStop: SleepTimer["mode"] | undefined;
-  let endedWhilePlaying = false;
+  let trackEnd: "paused-at-end" | "handled" | undefined;
+  let equalizer = initialEqualizer;
+  type AudioProcessing = ReturnType<typeof createAudioProcessing>;
+  let processing: AudioProcessing | undefined;
+  let starting: { graph: AudioProcessing; result: Promise<boolean> } | undefined;
+  let recovering: AudioProcessing | undefined;
+  const audioProcessingSupported = typeof AudioContext !== "undefined";
   const currentEntry = () => state.queue.find((entry) => entry.id === state.currentId);
   const currentTrack = () => currentEntry()?.track;
   const log = (event: Parameters<typeof diagnostics.record>[0], cause?: unknown) => {
@@ -135,9 +147,146 @@ export function createPlayer(
     syncMedia();
     for (const listener of listeners) listener(state);
   }
+  function updateAudioRoute(audioRoute: AudioRoute): void {
+    if (state.audioRoute === audioRoute) return;
+    log(`audio-route-${audioRoute}`);
+    update({ audioRoute });
+  }
+  function processingRoute(): AudioRoute {
+    if (processing?.context.state !== "running") return "interrupted";
+    return equalizer.enabled ? "equalizer" : "bypass";
+  }
+  function activateAudioProcessing(): Promise<boolean> {
+    if (disposed || !audioProcessingSupported || document.hidden) return Promise.resolve(false);
+    if (processing) return processing.resume();
+    if (starting) return starting.result;
+    if (navigator.userActivation?.isActive === false) return Promise.resolve(false);
+
+    let graph: AudioProcessing;
+    try {
+      graph = createAudioProcessing();
+    } catch {
+      updateAudioRoute("fallback");
+      return Promise.resolve(false);
+    }
+    const result = graph.resume().then((running) => {
+      if (starting?.graph !== graph) return false;
+      starting = undefined;
+      if (!running || graph.context.state !== "running" || document.hidden) {
+        const available = running && graph.context.state === "running";
+        graph.dispose();
+        updateAudioRoute(available ? "native" : "fallback");
+        return false;
+      }
+      try {
+        graph.apply(equalizer, true);
+        graph.attach(audio);
+      } catch {
+        if (graph.attached) replaceWithNativeAudio();
+        graph.dispose();
+        updateAudioRoute("fallback");
+        return false;
+      }
+      processing = graph;
+      graph.context.addEventListener("statechange", onAudioContextStateChange);
+      updateAudioRoute(processingRoute());
+      return true;
+    });
+    starting = { graph, result };
+    updateAudioRoute("starting");
+    return result;
+  }
+  const onAudioContextStateChange = () => recoverAudioProcessing();
+  function recoverAudioProcessing(forPlayback = false): void {
+    const graph = processing;
+    if (!graph) return;
+    const context = graph.context;
+    if (context.state === "closed") {
+      stopAudioProcessing("fallback");
+      return;
+    }
+    const running = context.state === "running";
+    history?.setOutputAvailable(running);
+    updateAudioRoute(processingRoute());
+    if (running || (!forPlayback && audio.paused) || recovering === graph) return;
+    recovering = graph;
+    void graph.resume().then(() => {
+      if (recovering === graph) recovering = undefined;
+      if (processing !== graph) return;
+      if (context.state === "running") recoverAudioProcessing();
+      else if (!audio.paused) stopAudioProcessing("fallback");
+    });
+  }
+  function prepareAudioProcessing(automatic = false): void {
+    if (processing) recoverAudioProcessing(true);
+    else if (!automatic && equalizer.enabled && state.audioRoute === "native")
+      void activateAudioProcessing();
+  }
+  function setEqualizer(settings: EqualizerSettings, activate = false): void {
+    const wasEnabled = equalizer.enabled;
+    equalizer = settings;
+    if (processing) {
+      processing.apply(settings);
+      updateAudioRoute(processingRoute());
+    } else if (settings.enabled && activate) {
+      void activateAudioProcessing();
+    } else if (wasEnabled && !settings.enabled && (starting || state.audioRoute === "fallback")) {
+      stopAudioProcessing();
+    }
+  }
+  function stopAudioProcessing(route: "native" | "fallback" = "native"): void {
+    starting?.graph.dispose();
+    starting = undefined;
+    if (processing) {
+      const graph = processing;
+      processing = undefined;
+      graph.context.removeEventListener("statechange", onAudioContextStateChange);
+      replaceWithNativeAudio();
+      graph.dispose();
+    }
+    updateAudioRoute(route);
+  }
+  function replaceWithNativeAudio(): void {
+    expireSleepTimer();
+    // The element may reach the end before its queued ended event is delivered.
+    finishTrackIfEnded();
+    const url = objectUrl;
+    const shouldPlay =
+      url !== undefined && !sleepStop && (pending || !audio.paused) && !audio.ended;
+    const position = resumePosition ?? audio.currentTime;
+    const native = new Audio();
+    native.volume = audio.volume;
+    native.muted = audio.muted;
+    native.defaultPlaybackRate = audio.defaultPlaybackRate;
+    native.playbackRate = audio.playbackRate;
+    if (url) {
+      generation++;
+      pending = false;
+    }
+    listenToAudio("removeEventListener");
+    history?.replaceAudio(native);
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    audio = native;
+    history?.setOutputAvailable(true);
+    listenToAudio("addEventListener");
+    if (url) {
+      // The queue entry and Blob URL remain owned by the player.
+      resumePosition = position > 0 && Number.isFinite(position) ? position : undefined;
+      audio.src = url;
+      try {
+        if (resumePosition !== undefined) audio.currentTime = resumePosition;
+      } catch {
+        // updatePosition retries once metadata is available.
+      }
+      if (shouldPlay) void playLoadedSource(true);
+      else update({ playing: false });
+    }
+  }
   function clearSource(): void {
     sleepStop = undefined;
-    endedWhilePlaying = false;
+    trackEnd = undefined;
     history?.finish();
     const url = objectUrl;
     objectUrl = undefined;
@@ -346,6 +495,7 @@ export function createPlayer(
     const run = ++generation;
     pending = true;
     clearSource();
+    prepareAudioProcessing(automatic);
     const attempted = new Set<number>();
     let candidate: number | undefined = id;
     while (candidate !== undefined && !attempted.has(candidate)) {
@@ -516,24 +666,32 @@ export function createPlayer(
     } else {
       sleepStop = undefined;
       log("play-request");
-      const run = ++generation;
-      pending = true;
-      try {
-        await audio.play();
-        if (run === generation && !expireSleepTimer()) {
-          pending = false;
-          updatePosition();
-        }
-      } catch (cause) {
-        if (run !== generation || expireSleepTimer()) return;
-        log("play-failure", cause);
+      prepareAudioProcessing();
+      await playLoadedSource();
+    }
+  }
+  async function playLoadedSource(preserveTrackEndTimer = false): Promise<void> {
+    const run = ++generation;
+    pending = true;
+    try {
+      await audio.play();
+      if (run === generation && !expireSleepTimer()) {
         pending = false;
-        update({
-          playing: false,
-          sleepTimer: state.sleepTimer?.mode === "track-end" ? null : state.sleepTimer,
-          error: "再生を開始できませんでした。もう一度お試しください。",
-        });
+        updatePosition();
+        if (state.error === PLAY_RETRY_ERROR) update({ error: "" });
       }
+    } catch (cause) {
+      if (run !== generation || expireSleepTimer()) return;
+      log("play-failure", cause);
+      pending = false;
+      update({
+        playing: false,
+        sleepTimer:
+          !preserveTrackEndTimer && state.sleepTimer?.mode === "track-end"
+            ? null
+            : state.sleepTimer,
+        error: PLAY_RETRY_ERROR,
+      });
     }
   }
   function previous(): void {
@@ -584,7 +742,8 @@ export function createPlayer(
       if (duration === null) return;
       try {
         history?.progress();
-        audio.currentTime = Math.min(duration, resumePosition);
+        const position = Math.min(duration, resumePosition);
+        if (audio.currentTime !== position) audio.currentTime = position;
       } catch {
         // The resource may no longer be seekable.
       }
@@ -601,20 +760,30 @@ export function createPlayer(
       update({ duration, currentTime, seeking: audio.seeking });
   }
   function onPlay(): void {
-    endedWhilePlaying = false;
+    if (objectUrl && !audio.paused && !audio.ended) trackEnd = undefined;
     if (expireSleepTimer()) return;
+    recoverAudioProcessing();
     if (objectUrl && !audio.paused) update({ playing: true });
   }
   function onPause(): void {
     if (!objectUrl || !audio.paused) return;
-    if (audio.ended && state.playing) endedWhilePlaying = true;
+    if (audio.ended && state.playing && trackEnd === undefined) trackEnd = "paused-at-end";
     updatePosition();
     update({ playing: false });
   }
-  function onEnded(): void {
-    if (!objectUrl || pending || !audio.ended || sleepStop || expireSleepTimer()) return;
+  function finishTrackIfEnded(): void {
+    if (
+      !objectUrl ||
+      pending ||
+      !audio.ended ||
+      trackEnd === "handled" ||
+      sleepStop ||
+      expireSleepTimer() ||
+      (!state.playing && trackEnd !== "paused-at-end")
+    )
+      return;
+    trackEnd = "handled";
     if (state.sleepTimer?.mode === "track-end") {
-      if (!state.playing && !endedWhilePlaying) return;
       sleepStop = "track-end";
       audio.pause();
       updatePosition();
@@ -652,18 +821,17 @@ export function createPlayer(
     log("visibilitychange");
     history?.progress();
     onPositionEvent();
+    if (!document.hidden) recoverAudioProcessing();
+  };
+  const onPageResume = () => {
+    if (!expireSleepTimer()) recoverAudioProcessing();
   };
   function onPositionEvent(): void {
     if (!expireSleepTimer()) updatePosition();
   }
-  for (const event of diagnosticEvents) audio.addEventListener(event, onDiagnosticEvent);
   document.addEventListener("visibilitychange", onVisibility);
-  document.addEventListener("resume", expireSleepTimer);
-  window.addEventListener("pageshow", expireSleepTimer);
-  audio.addEventListener("play", onPlay);
-  audio.addEventListener("pause", onPause);
-  audio.addEventListener("ended", onEnded);
-  audio.addEventListener("error", onError);
+  document.addEventListener("resume", onPageResume);
+  window.addEventListener("pageshow", onPageResume);
   const positionEvents = [
     "timeupdate",
     "durationchange",
@@ -671,7 +839,15 @@ export function createPlayer(
     "seeking",
     "seeked",
   ] as const;
-  for (const event of positionEvents) audio.addEventListener(event, onPositionEvent);
+  function listenToAudio(method: "addEventListener" | "removeEventListener"): void {
+    for (const event of diagnosticEvents) audio[method](event, onDiagnosticEvent);
+    for (const event of positionEvents) audio[method](event, onPositionEvent);
+    audio[method]("play", onPlay);
+    audio[method]("pause", onPause);
+    audio[method]("ended", finishTrackIfEnded);
+    audio[method]("error", onError);
+  }
+  listenToAudio("addEventListener");
   const actions: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
     [
       "play",
@@ -738,15 +914,15 @@ export function createPlayer(
     clearSleepTimeout();
     clearSource();
     history?.dispose();
-    for (const event of diagnosticEvents) audio.removeEventListener(event, onDiagnosticEvent);
-    for (const event of positionEvents) audio.removeEventListener(event, onPositionEvent);
+    starting?.graph.dispose();
+    starting = undefined;
+    processing?.context.removeEventListener("statechange", onAudioContextStateChange);
+    processing?.dispose();
+    processing = undefined;
+    listenToAudio("removeEventListener");
     document.removeEventListener("visibilitychange", onVisibility);
-    document.removeEventListener("resume", expireSleepTimer);
-    window.removeEventListener("pageshow", expireSleepTimer);
-    audio.removeEventListener("play", onPlay);
-    audio.removeEventListener("pause", onPause);
-    audio.removeEventListener("ended", onEnded);
-    audio.removeEventListener("error", onError);
+    document.removeEventListener("resume", onPageResume);
+    window.removeEventListener("pageshow", onPageResume);
     listeners.clear();
     if ("mediaSession" in navigator)
       for (const [action] of actions) {
@@ -789,6 +965,11 @@ export function createPlayer(
     moveQueue,
     seek,
     setVolume,
+    audioProcessingSupported,
+    setEqualizer,
+    activateAudioProcessing,
+    stopAudioProcessing: () => stopAudioProcessing(),
+    createAudioAnalyser: () => processing?.createAnalyser(),
     setSleepTimer,
     cancelSleepTimer,
     refreshSleepTimer: expireSleepTimer,

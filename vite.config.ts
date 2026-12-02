@@ -37,6 +37,7 @@ export default defineConfig({
             "lucide:house",
             "lucide:library",
             "lucide:list-music",
+            "lucide:sliders-horizontal",
             "lucide:history",
             "lucide:chart-no-axes-column-increasing",
             "lucide:search",

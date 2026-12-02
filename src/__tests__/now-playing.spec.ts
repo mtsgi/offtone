@@ -14,6 +14,7 @@ import { createNowPlayingHistory } from "../lib/now-playing-history";
 import type { Track } from "../lib/library";
 import type { Artwork } from "../lib/artwork-size";
 import { MetadataWorker } from "../lib/metadata-worker";
+import { loadEqualizer } from "../lib/equalizer";
 
 function track(name: string): Track {
   return {
@@ -451,6 +452,50 @@ describe("Now Playing", () => {
     expect(player.currentId).toBe(currentId);
     expect(player.queue).toBe(queue);
     expect(audio!.src).toBe(src);
+  });
+
+  it("edits and saves an EQ curve in its own layer without changing playback or the sleep timer", async () => {
+    player.setTracks([track("first.mp3")]);
+    await player.playAt(0);
+    player.setSleepTimer("track-end");
+    const { queue, currentId, sleepTimer } = player;
+    miniPlayerButton().click();
+    await tick();
+
+    const dialog = root.querySelector<HTMLDialogElement>("dialog.now-playing")!;
+    const trigger = [...dialog.querySelectorAll("button")].find(
+      (element) => element.textContent?.trim() === "イコライザー",
+    )!;
+    trigger.click();
+    const panel = await vi.waitFor(() => openPanel(dialog));
+    const select = panel.querySelector<HTMLSelectElement>("select")!;
+    const sliders = [...panel.querySelectorAll<HTMLInputElement>('input[type="range"]')];
+    expect(sliders).toHaveLength(11);
+    expect(button("イコライザーを有効にする", panel).getAttribute("aria-pressed")).toBe("false");
+    select.value = "bass";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await tick();
+    expect(sliders[1]!.value).toBe("6");
+    sliders[1]!.value = "8";
+    sliders[1]!.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    expect(select.value).toBe("custom");
+    expect(loadEqualizer()).toMatchObject({
+      enabled: false,
+      preset: "custom",
+      customBands: [8, 5, 4, 2, 0, 0, 0, 0, 0, 0],
+    });
+
+    history.back();
+    await vi.waitFor(() =>
+      expect(dialog.querySelector('[role="dialog"][data-state="open"]')).toBeNull(),
+    );
+    expect(document.activeElement).toBe(trigger);
+    expect(dialog.open).toBe(true);
+    expect(player.queue).toBe(queue);
+    expect(player).toMatchObject({ currentId, sleepTimer, playing: true });
+    expect(created).toHaveBeenCalledOnce();
+    expect(createUrl).toHaveBeenCalledOnce();
   });
 
   it("edits the sleep timer in its own layer and preserves it when Back discards a draft", async () => {
