@@ -6,6 +6,15 @@ import type { RootId, TrackMetadata } from "../lib/catalog";
 import { readSavedPlayback, type SavedPlayback } from "../lib/playback-session";
 import { loadPlayback, savePlayback } from "../lib/storage";
 import { usePlayHistoryStore } from "./play-history";
+import {
+  equalizerBands,
+  EQ_FREQUENCIES,
+  getPreset,
+  loadEqualizer,
+  normalizeGain,
+  saveEqualizer,
+  type EqualizerSettings,
+} from "../lib/equalizer";
 
 const POSITION_SAVE_INTERVAL = 5000;
 
@@ -20,7 +29,13 @@ interface PlaybackSession {
 export const usePlayerStore = defineStore("player", () => {
   let session: PlaybackSession = { ready: false, dirty: false };
   const history = usePlayHistoryStore();
-  const player = createPlayer(undefined, (track) => history.beginAttempt(session.rootId, track));
+  const equalizerSettings = shallowRef(loadEqualizer());
+  const equalizerSaveFailed = shallowRef(false);
+  const player = createPlayer(
+    undefined,
+    (track) => history.beginAttempt(session.rootId, track),
+    equalizerSettings.value,
+  );
   const state = shallowRef(player.getState());
   let updatingLibrary = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -105,6 +120,35 @@ export const usePlayerStore = defineStore("player", () => {
   const seeking = computed(() => state.value.seeking);
   const volume = computed(() => state.value.volume);
   const sleepTimer = computed(() => state.value.sleepTimer);
+  const audioRoute = computed(() => state.value.audioRoute);
+  const equalizer = computed(() => equalizerSettings.value);
+
+  function updateEqualizer(next: EqualizerSettings, activate = false): void {
+    equalizerSettings.value = next;
+    player.setEqualizer(next, activate);
+    equalizerSaveFailed.value = !saveEqualizer(next);
+  }
+  function setEqualizerEnabled(enabled: boolean): void {
+    updateEqualizer({ ...equalizerSettings.value, enabled }, enabled);
+  }
+  function setEqualizerPreset(id: string): void {
+    const preset = id === "custom" ? id : getPreset(id)?.id;
+    if (preset) updateEqualizer({ ...equalizerSettings.value, preset });
+  }
+  function setEqualizerBand(index: number, gain: number): void {
+    if (!Number.isInteger(index) || index < 0 || index >= EQ_FREQUENCIES.length) return;
+    const settings = equalizerSettings.value;
+    const customBands = [...equalizerBands(settings)];
+    customBands[index] = normalizeGain(gain);
+    updateEqualizer({ ...settings, preset: "custom", customBands });
+  }
+  function setEqualizerPreamp(gain: number): void {
+    updateEqualizer({ ...equalizerSettings.value, preamp: normalizeGain(gain) });
+  }
+  function useNativeAudio(): void {
+    setEqualizerEnabled(false);
+    player.stopAudioProcessing();
+  }
 
   // Each track is independently reactive; file handles remain unproxied. Queue entries
   // refer to the same objects, so presentation changes do not rebuild the queue.
@@ -173,6 +217,17 @@ export const usePlayerStore = defineStore("player", () => {
     seeking,
     volume,
     sleepTimer,
+    audioRoute,
+    equalizer,
+    equalizerSaveFailed: computed(() => equalizerSaveFailed.value),
+    audioProcessingSupported: player.audioProcessingSupported,
+    setEqualizerEnabled,
+    setEqualizerPreset,
+    setEqualizerBand,
+    setEqualizerPreamp,
+    useNativeAudio,
+    activateAudioProcessing: player.activateAudioProcessing,
+    createAudioAnalyser: player.createAudioAnalyser,
     setTracks,
     updateTracks,
     resolveTrack: player.resolveTrack,

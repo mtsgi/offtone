@@ -1,4 +1,5 @@
 import type { Track } from "./library";
+import type { AudioRoute } from "./audio-processing";
 
 type EventName =
   | "play"
@@ -22,6 +23,7 @@ type EventName =
   | "media-seekto"
   | "media-seekbackward"
   | "media-seekforward"
+  | `audio-route-${AudioRoute}`
   | "marker";
 
 type ErrorName =
