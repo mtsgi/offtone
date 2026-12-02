@@ -88,7 +88,7 @@ export function createPlayer(
   let metadataKey: string | null | undefined;
   let sleepTimeout: ReturnType<typeof setTimeout> | undefined;
   let sleepStop: SleepTimer["mode"] | undefined;
-  let endedWhilePlaying = false;
+  let trackEnd: "paused-at-end" | "handled" | undefined;
   let equalizer = initialEqualizer;
   type AudioProcessing = ReturnType<typeof createAudioProcessing>;
   let processing: AudioProcessing | undefined;
@@ -248,7 +248,8 @@ export function createPlayer(
   }
   function replaceWithNativeAudio(): void {
     expireSleepTimer();
-    if (audio.ended) onEnded();
+    // The element may reach the end before its queued ended event is delivered.
+    finishTrackIfEnded();
     const url = objectUrl;
     const shouldPlay =
       url !== undefined && !sleepStop && (pending || !audio.paused) && !audio.ended;
@@ -285,7 +286,7 @@ export function createPlayer(
   }
   function clearSource(): void {
     sleepStop = undefined;
-    endedWhilePlaying = false;
+    trackEnd = undefined;
     history?.finish();
     const url = objectUrl;
     objectUrl = undefined;
@@ -759,21 +760,30 @@ export function createPlayer(
       update({ duration, currentTime, seeking: audio.seeking });
   }
   function onPlay(): void {
-    endedWhilePlaying = false;
+    if (objectUrl && !audio.paused && !audio.ended) trackEnd = undefined;
     if (expireSleepTimer()) return;
     recoverAudioProcessing();
     if (objectUrl && !audio.paused) update({ playing: true });
   }
   function onPause(): void {
     if (!objectUrl || !audio.paused) return;
-    if (audio.ended && state.playing) endedWhilePlaying = true;
+    if (audio.ended && state.playing && trackEnd === undefined) trackEnd = "paused-at-end";
     updatePosition();
     update({ playing: false });
   }
-  function onEnded(): void {
-    if (!objectUrl || pending || !audio.ended || sleepStop || expireSleepTimer()) return;
+  function finishTrackIfEnded(): void {
+    if (
+      !objectUrl ||
+      pending ||
+      !audio.ended ||
+      trackEnd === "handled" ||
+      sleepStop ||
+      expireSleepTimer() ||
+      (!state.playing && trackEnd !== "paused-at-end")
+    )
+      return;
+    trackEnd = "handled";
     if (state.sleepTimer?.mode === "track-end") {
-      if (!state.playing && !endedWhilePlaying) return;
       sleepStop = "track-end";
       audio.pause();
       updatePosition();
@@ -834,7 +844,7 @@ export function createPlayer(
     for (const event of positionEvents) audio[method](event, onPositionEvent);
     audio[method]("play", onPlay);
     audio[method]("pause", onPause);
-    audio[method]("ended", onEnded);
+    audio[method]("ended", finishTrackIfEnded);
     audio[method]("error", onError);
   }
   listenToAudio("addEventListener");

@@ -86,6 +86,12 @@ function audioElement() {
   return Object.assign(element, { play });
 }
 
+function reachTrackEnd(audio: HTMLAudioElement) {
+  audio.currentTime = audio.duration;
+  Object.defineProperty(audio, "ended", { configurable: true, value: true });
+  audio.pause(); // The browser may deliver pause before the queued ended event.
+}
+
 function track(name: string): Track {
   return {
     name,
@@ -374,5 +380,124 @@ describe("player audio routing", () => {
     expect(audio.play).toHaveBeenCalledOnce();
     expect(revokeUrl).toHaveBeenCalledOnce();
     expect(player.getState()).toMatchObject({ index: 1, playing: true, audioRoute: "fallback" });
+  });
+
+  it.each(["native", "fallback"] as const)(
+    "keeps the finished track stopped when switching to %s until playback restarts",
+    async (route) => {
+      const audio = audioElement();
+      const native = audioElement();
+      vi.stubGlobal("Audio", function () {
+        return native;
+      });
+      player = createPlayer(audio, undefined, enabled);
+      player.setTracks([track("first.mp3"), track("last.mp3")]);
+      await player.playAt(1);
+      const { currentId, queue, order } = player.getState();
+      reachTrackEnd(audio);
+      audio.dispatchEvent(new Event("ended"));
+      expect(player.getState()).toMatchObject({ currentId, playing: false, currentTime: 120 });
+
+      player.setRepeat("all");
+      if (route === "native") player.stopAudioProcessing();
+      else TestContext.instances[0]!.changeState("closed");
+
+      expect(player.getState()).toMatchObject({
+        audioRoute: route,
+        currentId,
+        playing: false,
+        currentTime: 120,
+        repeat: "all",
+      });
+      expect(player.getState().queue).toBe(queue);
+      expect(player.getState().order).toBe(order);
+      expect(native.currentTime).toBe(120);
+      expect(native.play).not.toHaveBeenCalled();
+      expect(createUrl).toHaveBeenCalledOnce();
+      expect(revokeUrl).not.toHaveBeenCalled();
+
+      await player.toggle();
+      expect(player.getState()).toMatchObject({ currentId, playing: true });
+      reachTrackEnd(native);
+      native.dispatchEvent(new Event("ended"));
+      await vi.waitFor(() => expect(player?.getState()).toMatchObject({ index: 0, playing: true }));
+    },
+  );
+
+  it("advances only once if the element is replaced before the queued ended event", async () => {
+    const audio = audioElement();
+    const native = audioElement();
+    vi.stubGlobal("Audio", function () {
+      return native;
+    });
+    player = createPlayer(audio, undefined, enabled);
+    player.setTracks([track("first.mp3"), track("second.mp3"), track("third.mp3")]);
+    await player.playAt(0);
+    reachTrackEnd(audio);
+    expect(player.getState()).toMatchObject({ index: 0, playing: false, currentTime: 120 });
+
+    TestContext.instances[0]!.changeState("closed");
+    audio.dispatchEvent(new Event("ended"));
+
+    await vi.waitFor(() =>
+      expect(player?.getState()).toMatchObject({ index: 1, playing: true, audioRoute: "fallback" }),
+    );
+    expect(native.play).toHaveBeenCalledOnce();
+    expect(createUrl).toHaveBeenCalledTimes(2);
+    expect(revokeUrl).toHaveBeenCalledOnce();
+  });
+
+  it("honors a track-end sleep timer if the element is replaced before the ended event", async () => {
+    const audio = audioElement();
+    const native = audioElement();
+    vi.stubGlobal("Audio", function () {
+      return native;
+    });
+    player = createPlayer(audio, undefined, enabled);
+    player.setTracks([track("first.mp3"), track("second.mp3")]);
+    await player.playAt(0);
+    player.setRepeat("one");
+    player.setSleepTimer("track-end");
+    reachTrackEnd(audio);
+
+    player.stopAudioProcessing();
+    audio.dispatchEvent(new Event("ended"));
+
+    expect(player.getState()).toMatchObject({
+      audioRoute: "native",
+      index: 0,
+      playing: false,
+      sleepTimer: null,
+      currentTime: 120,
+    });
+    expect(native.play).not.toHaveBeenCalled();
+    expect(createUrl).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a track paused when switching output after seeking to the end while paused", async () => {
+    const audio = audioElement();
+    const native = audioElement();
+    vi.stubGlobal("Audio", function () {
+      return native;
+    });
+    player = createPlayer(audio, undefined, enabled);
+    player.setTracks([track("first.mp3"), track("second.mp3")]);
+    await player.playAt(0);
+    await player.toggle();
+    player.seek(120);
+    Object.defineProperty(audio, "ended", { configurable: true, value: true });
+
+    player.stopAudioProcessing();
+    Object.defineProperty(native, "ended", { configurable: true, value: true });
+    native.dispatchEvent(new Event("ended"));
+
+    expect(player.getState()).toMatchObject({
+      audioRoute: "native",
+      index: 0,
+      playing: false,
+      currentTime: 120,
+    });
+    expect(native.play).not.toHaveBeenCalled();
+    expect(createUrl).toHaveBeenCalledOnce();
   });
 });
