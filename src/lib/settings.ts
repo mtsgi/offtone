@@ -25,10 +25,20 @@ export interface SortOrder<V extends SortView> {
 
 export type Theme = "system" | "light" | "dark";
 
+export const VISUALIZER_MODES = { spectrum: "スペクトラム", waveform: "波形" } as const;
+export type VisualizerMode = keyof typeof VISUALIZER_MODES;
+export type VisualizerFrameRate = 30 | 60;
+export interface VisualizerSettings {
+  enabled: boolean;
+  mode: VisualizerMode;
+  frameRate: VisualizerFrameRate;
+}
+
 export interface AppSettings {
   albumGrouping: AlbumGrouping;
   librarySort: { [V in SortView]: SortOrder<V> };
   theme: Theme;
+  visualizer: VisualizerSettings;
 }
 export const DEFAULT_SETTINGS = {
   albumGrouping: "metadata",
@@ -39,6 +49,7 @@ export const DEFAULT_SETTINGS = {
     artists: { key: "library", direction: "asc" },
   },
   theme: "system",
+  visualizer: { enabled: false, mode: "spectrum", frameRate: 30 },
 } as const satisfies AppSettings;
 
 export function isAlbumGrouping(value: unknown): value is AlbumGrouping {
@@ -61,6 +72,14 @@ export function isTheme(value: unknown): value is Theme {
   return value === "system" || value === "light" || value === "dark";
 }
 
+export function isVisualizerMode(value: unknown): value is VisualizerMode {
+  return value === "spectrum" || value === "waveform";
+}
+
+export function isVisualizerFrameRate(value: unknown): value is VisualizerFrameRate {
+  return value === 30 || value === 60;
+}
+
 function fields(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
@@ -76,8 +95,9 @@ function parseSort<V extends SortView>(view: V, value: unknown): SortOrder<V> {
 }
 
 export function parseSettings(value: unknown): AppSettings {
-  const { albumGrouping, librarySort, theme } = fields(value);
+  const { albumGrouping, librarySort, theme, visualizer } = fields(value);
   const { tracks, albumTracks, albums, artists } = fields(librarySort);
+  const { enabled, mode, frameRate } = fields(visualizer);
   return {
     albumGrouping: isAlbumGrouping(albumGrouping) ? albumGrouping : DEFAULT_SETTINGS.albumGrouping,
     librarySort: {
@@ -87,5 +107,12 @@ export function parseSettings(value: unknown): AppSettings {
       artists: parseSort("artists", artists),
     },
     theme: isTheme(theme) ? theme : DEFAULT_SETTINGS.theme,
+    visualizer: {
+      enabled: enabled === true,
+      mode: isVisualizerMode(mode) ? mode : DEFAULT_SETTINGS.visualizer.mode,
+      frameRate: isVisualizerFrameRate(frameRate)
+        ? frameRate
+        : DEFAULT_SETTINGS.visualizer.frameRate,
+    },
   };
 }
