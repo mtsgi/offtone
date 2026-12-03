@@ -8,6 +8,7 @@ import { usePlayerStore } from "../stores/player";
 import { isSleepTimerMinutes, MAX_SLEEP_TIMER_MINUTES, type RepeatMode } from "../lib/player";
 import { formatTime } from "../lib/format-time";
 import NowPlayingArtwork from "./NowPlayingArtwork.vue";
+import NowPlayingLyrics from "./NowPlayingLyrics.vue";
 import ActionPanel from "./ActionPanel.vue";
 import { useViewLayer } from "../composables/view-layer";
 import { trackArtist, trackTitle } from "../lib/music-catalog";
@@ -39,6 +40,7 @@ const {
 const queuePanel = useViewLayer("queue");
 const sleepPanel = useViewLayer("sleep-timer");
 const equalizerPanel = useViewLayer("equalizer");
+const lyricsPanel = useViewLayer("lyrics", () => closeButton.value);
 const sleepChoices = [
   ...[15, 30, 45, 60].map((minutes) => ({ value: String(minutes), label: `${minutes}分` })),
   { value: "custom", label: "カスタム" },
@@ -86,7 +88,8 @@ function cancelSleepTimer() {
   sleepPanel.close();
 }
 function closeTopPanel() {
-  if (equalizerPanel.open.value) equalizerPanel.close();
+  if (lyricsPanel.open.value) lyricsPanel.close();
+  else if (equalizerPanel.open.value) equalizerPanel.close();
   else if (sleepPanel.open.value) sleepPanel.close();
   else if (queuePanel.open.value) queuePanel.close();
   else emit("close");
@@ -118,7 +121,16 @@ function hide() {
   if (previousFocus?.isConnected) previousFocus.focus();
   else document.querySelector<HTMLElement>("main:not([hidden] main) h2[tabindex]")?.focus();
 }
+function onEscape(event: KeyboardEvent) {
+  if (event.key !== "Escape" || !props.open || !dialog.value?.open) return;
+  // The focused control can become disabled during a track change. Handle
+  // Escape even if focus fell back to the body, before Reka and the native dialog.
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) closeTopPanel();
+}
 onMounted(() => {
+  window.addEventListener("keydown", onEscape, true);
   if (props.open) show();
 });
 // Use a watcher rather than remounting the application or the playback store.
@@ -130,7 +142,10 @@ watch(
   },
   { flush: "post" },
 );
-onBeforeUnmount(hide);
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onEscape, true);
+  hide();
+});
 </script>
 
 <template>
@@ -170,7 +185,18 @@ onBeforeUnmount(hide);
         <p v-if="current?.metadata?.album" class="truncate text-sm text-muted">
           {{ current.metadata.album }}
         </p>
-        <FavoriteToggle v-if="open && current" :track="current" />
+        <div v-if="open && current" class="flex flex-wrap items-center gap-2">
+          <FavoriteToggle :track="current" />
+          <UButton
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-text-quote"
+            class="min-h-11"
+            aria-haspopup="dialog"
+            @click="lyricsPanel.show($event.currentTarget as HTMLElement)"
+            >歌詞</UButton
+          >
+        </div>
         <p v-if="error" class="text-sm text-error" role="alert">{{ error }}</p>
       </div>
       <div class="now-playing-controls">
@@ -178,7 +204,12 @@ onBeforeUnmount(hide);
           <AudioVisualizerControls compact />
           <AudioVisualizer
             v-if="visualizer.enabled"
-            :active="!queuePanel.open.value && !sleepPanel.open.value && !equalizerPanel.open.value"
+            :active="
+              !queuePanel.open.value &&
+              !sleepPanel.open.value &&
+              !equalizerPanel.open.value &&
+              !lyricsPanel.open.value
+            "
           />
         </div>
         <input
@@ -420,5 +451,6 @@ onBeforeUnmount(hide);
         </ActionPanel>
       </div>
     </div>
+    <NowPlayingLyrics v-if="open && lyricsPanel.open.value" @close="lyricsPanel.close" />
   </dialog>
 </template>

@@ -1,4 +1,5 @@
 import type { Artwork, ArtworkEdge } from "./artwork-size";
+import type { Lyrics } from "./lyrics";
 import type { MetadataRequest, MetadataResponse } from "../workers/metadata-protocol";
 
 /** One worker, one file at a time. Cancellation terminates even a stuck parser. */
@@ -17,6 +18,12 @@ export class MetadataWorker {
     const response = await this.request({ file, artworkEdge });
     if ("cover" in response) return response.cover;
     throw new Error("Expected an artwork response");
+  }
+
+  async readLyrics(file: File): Promise<Lyrics | undefined> {
+    const response = await this.request({ file, lyrics: true });
+    if ("lyrics" in response) return response.lyrics;
+    throw new Error("Expected a lyrics response");
   }
 
   private request(

@@ -147,6 +147,28 @@
 .now-playing-controls {
   flex: none;
 }
+.lyrics-dialog {
+  height: min(43rem, calc(100dvh - 2rem));
+}
+@media (width < 40rem) {
+  .lyrics-dialog {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+  }
+}
+@media (horizontal-viewport-segments: 2), (vertical-viewport-segments: 2) {
+  .lyrics-dialog {
+    top: calc(env(viewport-segment-top 0 0) + env(viewport-segment-height 0 0) / 2);
+    left: calc(env(viewport-segment-left 0 0) + env(viewport-segment-width 0 0) / 2);
+    width: min(42rem, env(viewport-segment-width 0 0));
+    height: min(43rem, env(viewport-segment-height 0 0));
+    max-height: env(viewport-segment-height 0 0);
+  }
+}
 .transport-controls {
   display: flex;
   align-items: center;

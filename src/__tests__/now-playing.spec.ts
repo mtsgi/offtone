@@ -15,6 +15,8 @@ import type { Track } from "../lib/library";
 import type { Artwork } from "../lib/artwork-size";
 import { MetadataWorker } from "../lib/metadata-worker";
 import { loadEqualizer } from "../lib/equalizer";
+import * as localLyrics from "../lib/local-lyrics";
+import type { Lyrics } from "../lib/lyrics";
 
 function track(name: string): Track {
   return {
@@ -111,6 +113,112 @@ afterEach(() => {
 });
 
 describe("Now Playing", () => {
+  it("loads lyrics on demand, follows playback, seeks while paused and restores focus on Back", async () => {
+    const read = vi.spyOn(localLyrics, "readLocalLyrics").mockResolvedValue({
+      kind: "synced",
+      lines: [
+        { time: 1, text: "最初の行" },
+        { time: 42, text: "次の行" },
+      ],
+    });
+    player.setTracks([track("first.mp3")]);
+    await player.playAt(0);
+    miniPlayerButton().click();
+    await tick();
+    const opener = [...root.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === "歌詞",
+    )!;
+    expect(read).not.toHaveBeenCalled();
+    const nowPlayingEntry = history.state;
+    opener.click();
+    await vi.waitFor(() => expect(openPanel(root).textContent).toContain("次の行"));
+    const panel = openPanel(root);
+    Object.defineProperty(audio, "duration", { configurable: true, value: 100 });
+    audio.currentTime = 2;
+    audio.dispatchEvent(new Event("timeupdate"));
+    await tick();
+    expect(panel.querySelector('[aria-current="time"]')?.textContent).toContain("最初の行");
+    await player.toggle();
+    const next = [...panel.querySelectorAll<HTMLButtonElement>("ol button")].find((line) =>
+      line.textContent?.includes("次の行"),
+    )!;
+    next.click();
+    await tick();
+    expect(player).toMatchObject({ currentTime: 42, playing: false });
+    expect(panel.querySelector('[aria-current="time"]')).toBe(next);
+    expect(read).toHaveBeenCalledOnce();
+
+    history.back();
+    await vi.waitFor(() => expect(panel.isConnected).toBe(false));
+    await vi.waitFor(() => expect(document.activeElement).toBe(opener));
+    expect(history.state).toEqual(nowPlayingEntry);
+    expect(root.querySelector("dialog")?.open).toBe(true);
+    opener.click();
+    await vi.waitFor(() => openPanel(root));
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    document.body.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(history.state).toEqual(nowPlayingEntry));
+    expect(root.querySelector("dialog")?.open).toBe(true);
+  });
+
+  it("discards in-flight lyrics on track, root and permission changes and when closed", async () => {
+    const library = useLibraryStore();
+    let permission: PermissionState = "granted";
+    const directory = () =>
+      ({ queryPermission: vi.fn(async () => permission) }) as unknown as NonNullable<
+        typeof library.directory
+      >;
+    library.directory = directory();
+    const songOne = deferred<Lyrics>();
+    const oldRoot = deferred<Lyrics>();
+    const closing = deferred<Lyrics>();
+    const read = vi
+      .spyOn(localLyrics, "readLocalLyrics")
+      .mockReturnValueOnce(songOne.promise)
+      .mockReturnValueOnce(oldRoot.promise)
+      .mockResolvedValueOnce({ kind: "plain", text: "新しいフォルダーの歌詞" })
+      .mockReturnValueOnce(closing.promise)
+      .mockResolvedValue(undefined);
+    player.setTracks([track("first.mp3"), track("second.mp3")]);
+    await player.playAt(0);
+    miniPlayerButton().click();
+    await tick();
+    const opener = [...root.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === "歌詞",
+    )!;
+    opener.click();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await player.playAt(1);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    library.directory = directory();
+    await vi.waitFor(() => expect(openPanel(root).textContent).toContain("新しいフォルダーの歌詞"));
+    oldRoot.resolve({ kind: "plain", text: "古いフォルダーの歌詞" });
+    songOne.resolve({ kind: "plain", text: "前の曲の歌詞" });
+    await tick();
+    expect(openPanel(root).textContent).toContain("新しいフォルダーの歌詞");
+    expect(root.textContent).not.toMatch(/古いフォルダーの歌詞|前の曲の歌詞/);
+    expect(read.mock.calls.slice(0, 2).every(([, , signal]) => signal.aborted)).toBe(true);
+
+    permission = "denied";
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(openPanel(root).textContent).toContain("読み取り権限"));
+    expect(root.textContent).not.toContain("新しいフォルダーの歌詞");
+    permission = "granted";
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(4));
+    button("歌詞を閉じる").click();
+    await vi.waitFor(() => expect(read.mock.calls[3]?.[2].aborted).toBe(true));
+    closing.resolve({ kind: "plain", text: "閉じた歌詞" });
+    await vi.waitFor(() => expect(document.activeElement).toBe(opener));
+    opener.click();
+    await vi.waitFor(() => expect(openPanel(root).textContent).toContain("見つかりませんでした"));
+    expect(root.textContent).not.toContain("閉じた歌詞");
+    app.unmount();
+    mounted = false;
+    expect(document.body.style.overflow).toBe("");
+  });
+
   it("applies system and fixed themes to the open settings and dialog without changing playback or history", async () => {
     const settings = useSettingsStore();
     await settings.restore();
