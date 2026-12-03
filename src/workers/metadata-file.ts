@@ -1,6 +1,7 @@
 import { parseBlob, type IAudioMetadata } from "music-metadata";
 import { MAX_COVER_INPUT } from "./artwork";
 import { recoverId3Text } from "./id3-text";
+import { embeddedLyrics } from "./track-lyrics";
 
 type NumberField = "track" | "disk";
 const numberTags: Record<string, Partial<Record<NumberField, RegExp>>> = {
@@ -43,12 +44,17 @@ function readNumber(parsed: IAudioMetadata, field: NumberField): number | undefi
   return hasNativeTag ? fallback : parseTagNumber(common);
 }
 
-function parseAudioFile(file: Blob) {
+function parseAudioFile(file: Blob, skipCovers = false) {
   return parseBlob(file, {
     duration: false,
+    skipCovers,
     maxMemoryAllocation: MAX_COVER_INPUT,
     maxMetadataEntries: 4096,
   });
+}
+
+export async function readTrackLyrics(file: Blob) {
+  return embeddedLyrics(await parseAudioFile(file, true));
 }
 
 export async function readTrackCover(file: Blob) {

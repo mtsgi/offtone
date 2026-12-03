@@ -6,7 +6,7 @@ import { VISUALIZER_MODES } from "../lib/settings";
 import { usePlayerStore } from "../stores/player";
 import { useSettingsStore } from "../stores/settings";
 
-defineProps<{ compact?: boolean }>();
+defineProps<{ compact?: boolean; iconOnly?: boolean }>();
 const player = usePlayerStore();
 const settings = useSettingsStore();
 const { ready, visualizer } = storeToRefs(settings);
@@ -59,13 +59,16 @@ function toggle() {
         icon="i-lucide-chart-no-axes-column-increasing"
         :color="visualizer.enabled ? 'primary' : 'neutral'"
         :variant="visualizer.enabled ? 'soft' : 'outline'"
-        class="min-h-11"
+        :class="iconOnly ? 'size-11 justify-center' : 'min-h-11'"
+        :title="iconOnly ? 'ビジュアライザー' : undefined"
         aria-label="オーディオビジュアライザーの表示"
         :aria-pressed="visualizer.enabled"
         :disabled="!ready"
         @click="toggle"
-        >{{ compact ? "ビジュアライザー" : "表示" }}
-        {{ visualizer.enabled ? "オン" : "オフ" }}</UButton
+        ><span v-if="!iconOnly"
+          >{{ compact ? "ビジュアライザー" : "表示" }}
+          {{ visualizer.enabled ? "オン" : "オフ" }}</span
+        ></UButton
       >
     </div>
     <label v-if="!compact || visualizer.enabled" :class="{ 'grid gap-1 text-sm': !compact }">

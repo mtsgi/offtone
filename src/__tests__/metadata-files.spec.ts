@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { parseBlob } from "music-metadata";
-import { parseTrackFile } from "../workers/metadata-file";
+import { parseTrackFile, readTrackLyrics } from "../workers/metadata-file";
 import type { MetadataRequest, MetadataResponse } from "../workers/metadata-protocol";
 
 const japanese = {
@@ -89,6 +89,70 @@ async function mp3(leading?: Buffer, trailer?: Buffer) {
 }
 
 describe("track metadata from generated audio files", () => {
+  it("reads ID3 USLT and older ULT frames with the encoding declared in the tag", async () => {
+    const text = "一行目\r\n\r\n二行目";
+    for (const [major, id, encoding, payload] of [
+      [2, "ULT", 1, Buffer.from("\uFEFF" + text, "utf16le")],
+      [3, "USLT", 1, Buffer.from("\uFEFF" + text, "utf16le")],
+      [4, "USLT", 3, Buffer.from(text)],
+    ] as const) {
+      const body = Buffer.concat([
+        Buffer.from("jpn"),
+        Buffer.alloc(encoding === 1 ? 2 : 1),
+        payload,
+      ]);
+      const file = await mp3(id3v2(major, [id3Frame(major, id, encoding, body)]));
+      expect(await readTrackLyrics(file)).toEqual({ kind: "plain", text: "一行目\n\n二行目" });
+    }
+  });
+
+  it("joins syllables in ID3 SYLT, and does not seek using MPEG frame numbers", async () => {
+    const entries = [
+      [1000, "夜"],
+      [1100, "の音楽"],
+      [2000, "\n春の歌"],
+    ] as const;
+    for (const format of [1, 2]) {
+      const body = [Buffer.from("jpn"), Buffer.of(format, 1, 0)];
+      for (const [time, word] of entries) {
+        const ms = Buffer.alloc(4);
+        ms.writeUInt32BE(time);
+        body.push(Buffer.from(word + "\0"), ms);
+      }
+      const file = await mp3(id3v2(4, [id3Frame(4, "SYLT", 3, Buffer.concat(body))]));
+      expect(await readTrackLyrics(file)).toEqual(
+        format === 2
+          ? {
+              kind: "synced",
+              lines: [
+                { time: 1, text: "夜の音楽" },
+                { time: 2, text: "春の歌" },
+              ],
+            }
+          : { kind: "plain", text: "夜の音楽\n春の歌" },
+      );
+    }
+  });
+
+  it("keeps raw embedded LRC timestamps and reads M4A and FLAC native lyrics", async () => {
+    const body = Buffer.from("jpn\0[offset:+250]\n[00:02][00:05.20]夜の音楽");
+    const file = await mp3(id3v2(4, [id3Frame(4, "USLT", 3, body)]));
+    const synced = {
+      kind: "synced",
+      lines: [
+        { time: 1.75, text: "夜の音楽" },
+        { time: 4.95, text: "夜の音楽" },
+      ],
+    };
+    expect(await readTrackLyrics(file)).toEqual(synced);
+    expect(await readTrackLyrics(new Blob([await fixture("lyrics.flac")]))).toEqual(synced);
+    expect(await readTrackLyrics(new Blob([await fixture("lyrics.m4a")]))).toEqual({
+      kind: "plain",
+      text: "青い空\n\n春の歌",
+    });
+    expect(await readTrackLyrics(await mp3())).toBeUndefined();
+  });
+
   for (const extension of ["mp3", "m4a", "flac"]) {
     it(`preserves ASCII tags and recording numbers from ${extension}`, async () => {
       const { metadata, cover } = await parseTrackFile(

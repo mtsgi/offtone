@@ -5,7 +5,7 @@ import { computed, useId } from "vue";
 import type { Track } from "../lib/library";
 import { useFavoritesStore } from "../stores/favorites";
 
-const props = defineProps<{ track: Track; block?: boolean }>();
+const props = defineProps<{ track: Track; block?: boolean; iconOnly?: boolean }>();
 const favorites = useFavoritesStore();
 const status = computed(() => favorites.statusFor(props.track));
 const messageId = useId();
@@ -31,7 +31,7 @@ const messageId = useId();
         class="size-5 shrink-0 motion-safe:transition-transform"
         :class="{ 'scale-110 text-primary [&>path]:fill-current': status.saved }"
       />
-      お気に入り
+      <span :class="{ 'sr-only': iconOnly }">お気に入り</span>
     </UButton>
     <div :id="messageId" class="text-sm">
       <p v-if="!status.available" class="text-muted">
