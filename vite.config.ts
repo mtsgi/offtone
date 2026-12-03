@@ -90,6 +90,9 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,png,svg,ico,woff2}"],
+        // Give the playback lab its own page and install scope under the Pages base.
+        globIgnores: ["**/node_modules/**/*", "poc/gapless/**"],
+        navigateFallbackDenylist: [/\/poc\/gapless\//],
         runtimeCaching: [
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\//,

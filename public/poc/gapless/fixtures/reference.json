@@ -1,0 +1,8 @@
+{
+  "sampleRate": 48000,
+  "seconds": 6,
+  "carrierHz": 400,
+  "carrierLevel": 0.78,
+  "pilotLevel": 0.12,
+  "pilots": [800, 1400, 2200]
+}

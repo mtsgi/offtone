@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#161d29" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./fixtures/track-1.png" />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./page.js"></script>
+    <title>曲間再生の検証 | offtone</title>
+  </head>
+  <body>
+    <main>
+      <h1>曲間再生の検証</h1>
+      <p>6 秒ずつの合成音源 3 種を順に繰り返します。再生前に端末の音量を下げてください。</p>
+      <div class="actions" id="local-source" hidden>
+        <button id="directory">音源フォルダーを選ぶ</button>
+        <button id="bundled" disabled>同梱音源に戻す</button>
+      </div>
+      <form id="configuration">
+        <label
+          >再生方式
+          <select id="mode">
+            <option value="native">単一要素</option>
+            <option value="warm">単一要素・ファイルと URL の先読み</option>
+            <option value="decode">単一要素・デコードまで先読み</option>
+            <option value="dual">2 要素・交互再生</option>
+            <option value="fade">2 要素・GainNode</option>
+            <option value="buffer">AudioBufferSourceNode</option>
+          </select>
+        </label>
+        <label
+          >音源
+          <select id="format">
+            <option value="flac">FLAC</option>
+            <option value="mp3">MP3</option>
+            <option value="m4a">M4A (AAC-LC)</option>
+          </select>
+        </label>
+        <label
+          >クロスフェード秒数
+          <select id="fade">
+            <option value="0">0</option>
+            <option value="0.5">0.5</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+          </select>
+        </label>
+        <label
+          >カーブ
+          <select id="curve">
+            <option value="linear">Linear</option>
+            <option value="equal-power">Equal-power</option>
+          </select>
+        </label>
+        <label
+          >ミックス出力
+          <select id="headroom">
+            <option value="-4">−4 dB</option>
+            <option value="0">0 dB</option>
+          </select>
+        </label>
+        <label
+          >再生する曲数
+          <input id="tracks" type="number" min="2" max="500" value="3" required />
+        </label>
+        <button id="start" type="submit">計測を開始</button>
+      </form>
+      <section aria-label="再生操作">
+        <p id="status" role="status">音源を準備しています。</p>
+        <p><output id="position" aria-label="曲と再生位置">—</output></p>
+        <div class="actions">
+          <button id="previous" disabled>前の曲</button>
+          <button id="pause" disabled>一時停止</button>
+          <button id="next" disabled>次の曲</button>
+          <button id="stop" disabled>終了</button>
+        </div>
+        <label
+          >曲内の位置
+          <input id="seek" type="range" min="0" max="5.9" step="0.1" value="0" disabled />
+        </label>
+      </section>
+      <section aria-label="計測ログ">
+        <div class="actions">
+          <button id="mark" disabled>操作時刻を記録</button>
+          <button id="save" disabled>JSON を保存</button>
+        </div>
+        <pre id="summary" aria-label="直近のログ"></pre>
+      </section>
+    </main>
+  </body>
+</html>
