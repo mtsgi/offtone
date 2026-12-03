@@ -7,6 +7,7 @@ export interface LyricLine {
 
 export const MAX_LYRICS_BYTES = 256 * 1024;
 export const MAX_LYRIC_LINES = 4096;
+export const MAX_SYNCED_LYRIC_CHARS = 256 * 1024;
 const timestamp = /^\[(\d{1,6}):([0-5]\d)(?:[.:](\d{1,3}))?\]/;
 const offsetTag = /^\[offset:\s*([+-]?\d+)\s*\]$/i;
 const metadataTag = /^\[(?:al|ar|au|by|id|la|length|offset|re|ti|tool|ve):[^\]]*\]$/i;
@@ -42,14 +43,23 @@ export function decodeLrc(bytes: Uint8Array): string | undefined {
 
 export function syncedLyrics(lines: LyricLine[]): Lyrics | undefined {
   if (lines.length > MAX_LYRIC_LINES || !lines.some(({ text }) => text.trim())) return;
-  const grouped: LyricLine[] = [];
+  const grouped: { time: number; parts: string[] }[] = [];
+  let length = 0;
   for (const { time, text } of lines.sort((a, b) => a.time - b.time)) {
-    const last = grouped[grouped.length - 1];
-    if (last?.time === time) {
-      if (text) last.text = last.text ? last.text + "\n" + text : text;
-    } else grouped.push({ time, text });
+    let group = grouped[grouped.length - 1];
+    if (group?.time !== time) {
+      group = { time, parts: [] };
+      grouped.push(group);
+    }
+    if (!text) continue;
+    length += text.length + (group.parts.length ? 1 : 0);
+    if (length > MAX_SYNCED_LYRIC_CHARS) return;
+    group.parts.push(text);
   }
-  return { kind: "synced", lines: grouped };
+  return {
+    kind: "synced",
+    lines: grouped.map(({ time, parts }) => ({ time, text: parts.join("\n") })),
+  };
 }
 
 export function parseLyricsText(text: string): Lyrics | undefined {
@@ -57,6 +67,7 @@ export function parseLyricsText(text: string): Lyrics | undefined {
   const lines: LyricLine[] = [];
   const plain: string[] = [];
   let offset = 0;
+  let expandedLength = 0;
   for (const raw of text.replace(/^\uFEFF/, "").split(/\r\n?|\n/)) {
     let line = raw.trim();
     const offsetValue = Number(line.match(offsetTag)?.[1]);
@@ -77,6 +88,8 @@ export function parseLyricsText(text: string): Lyrics | undefined {
     if (/^\[\s*\d+\s*:/.test(line)) continue;
     if (times.length) {
       const lyric = line.replace(wordTimestamp, "").trim();
+      expandedLength += lyric.length * times.length;
+      if (expandedLength > MAX_SYNCED_LYRIC_CHARS) return;
       for (const time of times) lines.push({ time, text: lyric });
     } else plain.push(raw);
   }

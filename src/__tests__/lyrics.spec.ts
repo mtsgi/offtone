@@ -1,7 +1,13 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { deferred } from "./deferred";
-import { activeLyricIndex, decodeLrc, MAX_LYRICS_BYTES, parseLyricsText } from "../lib/lyrics";
+import {
+  activeLyricIndex,
+  decodeLrc,
+  MAX_LYRICS_BYTES,
+  MAX_SYNCED_LYRIC_CHARS,
+  parseLyricsText,
+} from "../lib/lyrics";
 import { readLocalLyrics } from "../lib/local-lyrics";
 import { MetadataWorker } from "../lib/metadata-worker";
 import type { Track } from "../lib/library";
@@ -64,6 +70,21 @@ describe("LRC and plain lyrics", () => {
     expect(decodeLrc(Uint8Array.of(0xef, 0xbb, 0xbf, 0xff))).toBeUndefined();
     expect(decodeLrc(Uint8Array.of(0, 0xff))).toBeUndefined();
     expect(decodeLrc(new Uint8Array(MAX_LYRICS_BYTES + 1))).toBeUndefined();
+  });
+
+  it("caps the accumulated text from distinct and repeated timestamps", () => {
+    const text = "a".repeat(MAX_SYNCED_LYRIC_CHARS / 2);
+    const distinct = parseLyricsText("[00:01][00:02]" + text);
+    expect(distinct?.kind === "synced" && distinct.lines.map((line) => line.text.length)).toEqual([
+      text.length,
+      text.length,
+    ]);
+    expect(parseLyricsText("[00:01][00:02][00:03]" + text)).toBeUndefined();
+    expect(parseLyricsText("[00:01][00:01]" + text)).toBeUndefined();
+    const grouped = parseLyricsText("[00:01][00:01]" + text.slice(1));
+    expect(grouped?.kind === "synced" && grouped.lines[0]?.text.length).toBe(
+      MAX_SYNCED_LYRIC_CHARS - 1,
+    );
   });
 });
 

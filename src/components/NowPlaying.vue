@@ -40,7 +40,15 @@ const {
 const queuePanel = useViewLayer("queue");
 const sleepPanel = useViewLayer("sleep-timer");
 const equalizerPanel = useViewLayer("equalizer");
-const lyricsPanel = useViewLayer("lyrics", () => closeButton.value);
+type NowPlayingMode = "artwork" | "lyrics";
+// A mode occupies a history entry, so Back returns to artwork before leaving the player.
+const lyricsView = useViewLayer("lyrics", () => closeButton.value);
+const mode = computed<NowPlayingMode>(() => (lyricsView.open.value ? "lyrics" : "artwork"));
+
+function toggleLyrics(event: MouseEvent) {
+  if (lyricsView.open.value) lyricsView.close();
+  else lyricsView.show(event.currentTarget as HTMLElement);
+}
 const sleepChoices = [
   ...[15, 30, 45, 60].map((minutes) => ({ value: String(minutes), label: `${minutes}分` })),
   { value: "custom", label: "カスタム" },
@@ -88,10 +96,10 @@ function cancelSleepTimer() {
   sleepPanel.close();
 }
 function closeTopPanel() {
-  if (lyricsPanel.open.value) lyricsPanel.close();
-  else if (equalizerPanel.open.value) equalizerPanel.close();
+  if (equalizerPanel.open.value) equalizerPanel.close();
   else if (sleepPanel.open.value) sleepPanel.close();
   else if (queuePanel.open.value) queuePanel.close();
+  else if (lyricsView.open.value) lyricsView.close();
   else emit("close");
 }
 const dialog = ref<HTMLDialogElement>();
@@ -156,7 +164,7 @@ onBeforeUnmount(() => {
     aria-modal="true"
     @cancel.prevent="closeTopPanel"
   >
-    <div class="now-playing-content">
+    <div class="now-playing-content" :data-mode="mode">
       <header class="now-playing-header">
         <button
           ref="closeButton"
@@ -168,65 +176,57 @@ onBeforeUnmount(() => {
           <UIcon name="i-lucide-chevron-down" />
         </button>
         <h2 id="now-playing-label" class="text-sm font-semibold">再生中</h2>
-        <span class="header-spacer" aria-hidden="true" />
+        <UButton
+          v-if="open && current"
+          :color="mode === 'lyrics' ? 'primary' : 'neutral'"
+          :variant="mode === 'lyrics' ? 'soft' : 'ghost'"
+          icon="i-lucide-text-quote"
+          class="min-h-11 justify-self-end"
+          :aria-pressed="mode === 'lyrics'"
+          :aria-controls="mode === 'lyrics' ? 'now-playing-lyrics' : undefined"
+          @click="toggleLyrics"
+          >歌詞</UButton
+        >
       </header>
       <NowPlayingArtwork :open="open" :track="current" :root-revision="rootRevision" />
+      <NowPlayingLyrics v-if="open && mode === 'lyrics'" />
       <div class="now-playing-info">
-        <p class="truncate text-xl font-semibold" aria-live="polite">
-          {{
-            current
-              ? current.metadata?.title || current.name.replace(/\.[^.]+$/, "")
-              : "曲が選択されていません"
-          }}
-        </p>
-        <p v-if="current?.metadata?.artist" class="truncate text-sm text-muted">
-          {{ current.metadata.artist }}
-        </p>
-        <p v-if="current?.metadata?.album" class="truncate text-sm text-muted">
-          {{ current.metadata.album }}
-        </p>
-        <div v-if="open && current" class="flex flex-wrap items-center gap-2">
-          <FavoriteToggle :track="current" />
-          <UButton
-            color="neutral"
-            variant="ghost"
-            icon="i-lucide-text-quote"
-            class="min-h-11"
-            aria-haspopup="dialog"
-            @click="lyricsPanel.show($event.currentTarget as HTMLElement)"
-            >歌詞</UButton
-          >
+        <div class="now-playing-track">
+          <p class="now-playing-title truncate font-semibold" aria-live="polite">
+            {{ current ? trackTitle(current) : "曲が選択されていません" }}
+          </p>
+          <p v-if="current?.metadata?.artist" class="truncate text-sm text-muted">
+            {{ current.metadata.artist }}
+          </p>
+          <p v-if="current?.metadata?.album" class="now-playing-album truncate text-sm text-muted">
+            {{ current.metadata.album }}
+          </p>
         </div>
+        <FavoriteToggle v-if="open && current" :track="current" :icon-only="mode === 'lyrics'" />
         <p v-if="error" class="text-sm text-error" role="alert">{{ error }}</p>
       </div>
       <div class="now-playing-controls">
-        <div v-if="open" class="space-y-1">
-          <AudioVisualizerControls compact />
-          <AudioVisualizer
-            v-if="visualizer.enabled"
-            :active="
-              !queuePanel.open.value &&
-              !sleepPanel.open.value &&
-              !equalizerPanel.open.value &&
-              !lyricsPanel.open.value
-            "
-          />
-        </div>
-        <input
-          type="range"
-          class="h-11 w-full"
-          aria-label="再生位置"
-          :aria-valuetext="`${formatTime(currentTime)} / ${formatTime(duration)}`"
-          min="0"
-          :max="duration ?? 0"
-          step="0.1"
-          :value="currentTime"
-          :disabled="duration === null"
-          @input="player.seek(inputValue($event))"
+        <AudioVisualizer
+          v-if="open && visualizer.enabled"
+          :active="!queuePanel.open.value && !sleepPanel.open.value && !equalizerPanel.open.value"
         />
-        <div class="flex justify-between text-xs tabular-nums text-muted" aria-hidden="true">
-          <span>{{ formatTime(currentTime) }}</span
-          ><span>{{ formatTime(duration) }}</span>
+        <div class="now-playing-timeline">
+          <input
+            type="range"
+            class="now-playing-position w-full"
+            aria-label="再生位置"
+            :aria-valuetext="`${formatTime(currentTime)} / ${formatTime(duration)}`"
+            min="0"
+            :max="duration ?? 0"
+            step="0.1"
+            :value="currentTime"
+            :disabled="duration === null"
+            @input="player.seek(inputValue($event))"
+          />
+          <div class="flex justify-between text-xs tabular-nums text-muted" aria-hidden="true">
+            <span>{{ formatTime(currentTime) }}</span
+            ><span>{{ formatTime(duration) }}</span>
+          </div>
         </div>
         <div class="transport-controls">
           <UButton
@@ -276,10 +276,10 @@ onBeforeUnmount(() => {
             @click="cycleRepeat"
           />
         </div>
-        <div class="flex items-center gap-3">
-          <label class="flex min-w-0 flex-1 items-center gap-3 py-3 text-sm"
-            ><span>音量</span
-            ><input
+        <div class="now-playing-tools">
+          <label class="now-playing-volume flex min-w-0 items-center gap-2">
+            <UIcon name="i-lucide-volume-2" class="size-4 shrink-0 text-muted" />
+            <input
               type="range"
               class="h-11 min-w-0 flex-1"
               aria-label="音量"
@@ -288,169 +288,175 @@ onBeforeUnmount(() => {
               step="0.01"
               :value="volume"
               @input="player.setVolume(inputValue($event))"
-          /></label>
+            />
+          </label>
           <UButton
             icon="i-lucide-list-music"
             color="neutral"
-            variant="soft"
-            class="min-h-11"
+            :variant="mode === 'lyrics' ? 'ghost' : 'soft'"
+            class="now-playing-tool min-h-11"
             aria-haspopup="dialog"
+            :title="mode === 'lyrics' ? '再生キュー' : undefined"
             @click="queuePanel.show($event.currentTarget as HTMLElement)"
-            >キュー ({{ queue.length }})</UButton
+            ><span :class="{ 'sr-only': mode === 'lyrics' }"
+              >キュー ({{ queue.length }})</span
+            ></UButton
           >
-        </div>
-        <UButton
-          color="neutral"
-          :variant="sleepTimer ? 'soft' : 'ghost'"
-          icon="i-lucide-timer"
-          class="min-h-11 w-full"
-          aria-haspopup="dialog"
-          :disabled="currentId === null"
-          @click="showSleepPanel"
-        >
-          <span>スリープタイマー</span>
-          <span v-if="sleepStatus" class="ml-auto tabular-nums">{{ sleepStatus }}</span>
-        </UButton>
-        <UButton
-          color="neutral"
-          :variant="audioRoute === 'equalizer' ? 'soft' : 'ghost'"
-          icon="i-lucide-sliders-horizontal"
-          class="min-h-11 w-full"
-          aria-haspopup="dialog"
-          @click="equalizerPanel.show($event.currentTarget as HTMLElement)"
-          >イコライザー</UButton
-        >
-        <ActionPanel
-          sheet
-          :portal="false"
-          :open="equalizerPanel.open.value"
-          title="イコライザー"
-          @close="equalizerPanel.close"
-        >
-          <EqualizerControls v-if="equalizerPanel.open.value" />
-        </ActionPanel>
-        <ActionPanel
-          sheet
-          :portal="false"
-          :open="sleepPanel.open.value"
-          title="スリープタイマー"
-          @close="sleepPanel.close"
-        >
-          <form class="space-y-4" @submit.prevent="applySleepTimer">
-            <p v-if="sleepStatus" class="text-sm font-medium tabular-nums">{{ sleepStatus }}</p>
-            <fieldset>
-              <legend class="mb-2 text-sm font-medium">停止するタイミング</legend>
-              <div class="grid grid-cols-2 gap-2">
-                <label
-                  v-for="choice in sleepChoices"
-                  :key="choice.value"
-                  class="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-default px-3 py-2 text-sm has-checked:border-primary has-focus-visible:outline-2"
-                >
-                  <input
-                    v-model="sleepChoice"
-                    type="radio"
-                    name="sleep-timer-choice"
-                    :value="choice.value"
-                    class="shrink-0 accent-primary"
-                  />
-                  {{ choice.label }}
-                </label>
-              </div>
-            </fieldset>
-            <div v-if="sleepChoice === 'custom'" class="space-y-1">
-              <label for="sleep-timer-minutes" class="block text-sm font-medium">分数</label>
-              <UInput
-                id="sleep-timer-minutes"
-                :model-value="customMinutes"
-                type="number"
-                inputmode="numeric"
-                min="1"
-                :max="MAX_SLEEP_TIMER_MINUTES"
-                step="1"
-                required
-                aria-describedby="sleep-timer-minutes-note"
-                :aria-invalid="customMinutes !== '' && sleepSetting === undefined"
-                :ui="{ base: 'min-h-11' }"
-                @update:model-value="customMinutes = String($event ?? '')"
-              />
-              <p id="sleep-timer-minutes-note" class="text-sm text-muted">
-                1〜{{ MAX_SLEEP_TIMER_MINUTES }}分の整数を入力してください。
-              </p>
-            </div>
-            <p class="text-sm text-muted">
-              画面ロック中や別のアプリを使っている間は、停止が遅れることがあります。再起動や更新でページが再読み込みされると、タイマーは解除されます。
-            </p>
-            <div class="flex flex-wrap justify-end gap-2">
-              <UButton
-                v-if="sleepTimer"
-                type="button"
-                color="neutral"
-                variant="outline"
-                class="min-h-11"
-                @click="cancelSleepTimer"
-                >タイマーを解除</UButton
-              >
-              <UButton type="submit" class="min-h-11" :disabled="sleepSetting === undefined"
-                >設定</UButton
-              >
-            </div>
-          </form>
-        </ActionPanel>
-        <!-- The queue must stay inside the native modal dialog's top layer. -->
-        <ActionPanel
-          sheet
-          :portal="false"
-          :open="queuePanel.open.value"
-          title="再生キュー"
-          @close="queuePanel.close"
-        >
-          <ol class="queue-list divide-y divide-default">
-            <li
-              v-for="(entry, queueIndex) in queue"
-              :key="entry.id"
-              class="flex items-center gap-1"
+          <UButton
+            color="neutral"
+            :variant="sleepTimer ? 'soft' : 'ghost'"
+            icon="i-lucide-timer"
+            class="now-playing-tool min-h-11"
+            aria-haspopup="dialog"
+            :title="mode === 'lyrics' ? sleepStatus || 'スリープタイマー' : undefined"
+            :disabled="currentId === null"
+            @click="showSleepPanel"
+          >
+            <span :class="{ 'sr-only': mode === 'lyrics' }">スリープタイマー</span>
+            <span
+              v-if="sleepStatus"
+              :class="mode === 'lyrics' ? 'sr-only' : 'ml-auto tabular-nums'"
+              >{{ sleepStatus }}</span
             >
-              <UButton
-                class="min-w-0 flex-1 justify-start"
-                color="neutral"
-                :aria-current="entry.id === currentId ? 'true' : undefined"
-                :variant="entry.id === currentId ? 'soft' : 'ghost'"
-                @click="player.playId(entry.id)"
-                ><span class="min-w-0 text-left"
-                  ><span class="block truncate">{{ trackTitle(entry.track) }}</span
-                  ><span class="block truncate text-xs text-toned">{{
-                    trackArtist(entry.track)
-                  }}</span></span
-                ></UButton
-              >
-              <UButton
-                color="neutral"
-                variant="ghost"
-                icon="i-lucide-arrow-up"
-                :aria-label="`${queueIndex + 1} 曲目 ${trackTitle(entry.track)} を上へ`"
-                :disabled="queueIndex === 0"
-                @click="player.moveQueue(queueIndex, queueIndex - 1)"
-              />
-              <UButton
-                color="neutral"
-                variant="ghost"
-                icon="i-lucide-arrow-down"
-                :aria-label="`${queueIndex + 1} 曲目 ${trackTitle(entry.track)} を下へ`"
-                :disabled="queueIndex === queue.length - 1"
-                @click="player.moveQueue(queueIndex, queueIndex + 1)"
-              />
-              <UButton
-                color="neutral"
-                variant="ghost"
-                icon="i-lucide-x"
-                :aria-label="`${queueIndex + 1} 曲目 ${trackTitle(entry.track)} を削除`"
-                @click="player.removeFromQueue(entry.id)"
-              />
-            </li>
-          </ol>
-        </ActionPanel>
+          </UButton>
+          <UButton
+            color="neutral"
+            :variant="audioRoute === 'equalizer' ? 'soft' : 'ghost'"
+            icon="i-lucide-sliders-horizontal"
+            class="now-playing-tool min-h-11"
+            aria-haspopup="dialog"
+            :title="mode === 'lyrics' ? 'イコライザー' : undefined"
+            @click="equalizerPanel.show($event.currentTarget as HTMLElement)"
+            ><span :class="{ 'sr-only': mode === 'lyrics' }">イコライザー</span></UButton
+          >
+          <AudioVisualizerControls v-if="open" compact :icon-only="mode === 'lyrics'" />
+        </div>
       </div>
     </div>
-    <NowPlayingLyrics v-if="open && lyricsPanel.open.value" @close="lyricsPanel.close" />
+    <!-- Action panels stay inside the native dialog's top layer. -->
+    <ActionPanel
+      sheet
+      :portal="false"
+      :open="equalizerPanel.open.value"
+      title="イコライザー"
+      @close="equalizerPanel.close"
+    >
+      <EqualizerControls v-if="equalizerPanel.open.value" />
+    </ActionPanel>
+    <ActionPanel
+      sheet
+      :portal="false"
+      :open="sleepPanel.open.value"
+      title="スリープタイマー"
+      @close="sleepPanel.close"
+    >
+      <form class="space-y-4" @submit.prevent="applySleepTimer">
+        <p v-if="sleepStatus" class="text-sm font-medium tabular-nums">{{ sleepStatus }}</p>
+        <fieldset>
+          <legend class="mb-2 text-sm font-medium">停止するタイミング</legend>
+          <div class="grid grid-cols-2 gap-2">
+            <label
+              v-for="choice in sleepChoices"
+              :key="choice.value"
+              class="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-default px-3 py-2 text-sm has-checked:border-primary has-focus-visible:outline-2"
+            >
+              <input
+                v-model="sleepChoice"
+                type="radio"
+                name="sleep-timer-choice"
+                :value="choice.value"
+                class="shrink-0 accent-primary"
+              />
+              {{ choice.label }}
+            </label>
+          </div>
+        </fieldset>
+        <div v-if="sleepChoice === 'custom'" class="space-y-1">
+          <label for="sleep-timer-minutes" class="block text-sm font-medium">分数</label>
+          <UInput
+            id="sleep-timer-minutes"
+            :model-value="customMinutes"
+            type="number"
+            inputmode="numeric"
+            min="1"
+            :max="MAX_SLEEP_TIMER_MINUTES"
+            step="1"
+            required
+            aria-describedby="sleep-timer-minutes-note"
+            :aria-invalid="customMinutes !== '' && sleepSetting === undefined"
+            :ui="{ base: 'min-h-11' }"
+            @update:model-value="customMinutes = String($event ?? '')"
+          />
+          <p id="sleep-timer-minutes-note" class="text-sm text-muted">
+            1〜{{ MAX_SLEEP_TIMER_MINUTES }}分の整数を入力してください。
+          </p>
+        </div>
+        <p class="text-sm text-muted">
+          画面ロック中や別のアプリを使っている間は、停止が遅れることがあります。再起動や更新でページが再読み込みされると、タイマーは解除されます。
+        </p>
+        <div class="flex flex-wrap justify-end gap-2">
+          <UButton
+            v-if="sleepTimer"
+            type="button"
+            color="neutral"
+            variant="outline"
+            class="min-h-11"
+            @click="cancelSleepTimer"
+            >タイマーを解除</UButton
+          >
+          <UButton type="submit" class="min-h-11" :disabled="sleepSetting === undefined"
+            >設定</UButton
+          >
+        </div>
+      </form>
+    </ActionPanel>
+    <ActionPanel
+      sheet
+      :portal="false"
+      :open="queuePanel.open.value"
+      title="再生キュー"
+      @close="queuePanel.close"
+    >
+      <ol class="queue-list divide-y divide-default">
+        <li v-for="(entry, queueIndex) in queue" :key="entry.id" class="flex items-center gap-1">
+          <UButton
+            class="min-w-0 flex-1 justify-start"
+            color="neutral"
+            :aria-current="entry.id === currentId ? 'true' : undefined"
+            :variant="entry.id === currentId ? 'soft' : 'ghost'"
+            @click="player.playId(entry.id)"
+            ><span class="min-w-0 text-left"
+              ><span class="block truncate">{{ trackTitle(entry.track) }}</span
+              ><span class="block truncate text-xs text-toned">{{
+                trackArtist(entry.track)
+              }}</span></span
+            ></UButton
+          >
+          <UButton
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-arrow-up"
+            :aria-label="`${queueIndex + 1} 曲目 ${trackTitle(entry.track)} を上へ`"
+            :disabled="queueIndex === 0"
+            @click="player.moveQueue(queueIndex, queueIndex - 1)"
+          />
+          <UButton
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-arrow-down"
+            :aria-label="`${queueIndex + 1} 曲目 ${trackTitle(entry.track)} を下へ`"
+            :disabled="queueIndex === queue.length - 1"
+            @click="player.moveQueue(queueIndex, queueIndex + 1)"
+          />
+          <UButton
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-x"
+            :aria-label="`${queueIndex + 1} 曲目 ${trackTitle(entry.track)} を削除`"
+            @click="player.removeFromQueue(entry.id)"
+          />
+        </li>
+      </ol>
+    </ActionPanel>
   </dialog>
 </template>

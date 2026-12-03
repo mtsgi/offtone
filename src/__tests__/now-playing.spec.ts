@@ -112,6 +112,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function lyricsPane() {
+  const section = root.querySelector<HTMLElement>("#now-playing-lyrics");
+  if (!section) throw new Error("Missing lyrics mode");
+  return section;
+}
+
 describe("Now Playing", () => {
   it("loads lyrics on demand, follows playback, seeks while paused and restores focus on Back", async () => {
     const read = vi.spyOn(localLyrics, "readLocalLyrics").mockResolvedValue({
@@ -130,9 +136,15 @@ describe("Now Playing", () => {
     )!;
     expect(read).not.toHaveBeenCalled();
     const nowPlayingEntry = history.state;
+    const seekBar = root.querySelector('dialog input[aria-label="再生位置"]');
     opener.click();
-    await vi.waitFor(() => expect(openPanel(root).textContent).toContain("次の行"));
-    const panel = openPanel(root);
+    await vi.waitFor(() => expect(lyricsPane().textContent).toContain("次の行"));
+    const panel = lyricsPane();
+    expect(opener.getAttribute("aria-pressed")).toBe("true");
+    expect(root.querySelector('dialog input[aria-label="再生位置"]')).toBe(seekBar);
+    expect(root.querySelectorAll('dialog, [role="dialog"]')).toHaveLength(1);
+    expect(panel.textContent).not.toMatch(/0:01|0:42/);
+    expect(panel.textContent).not.toContain("現在行に戻る");
     Object.defineProperty(audio, "duration", { configurable: true, value: 100 });
     audio.currentTime = 2;
     audio.dispatchEvent(new Event("timeupdate"));
@@ -148,13 +160,34 @@ describe("Now Playing", () => {
     expect(panel.querySelector('[aria-current="time"]')).toBe(next);
     expect(read).toHaveBeenCalledOnce();
 
+    panel.querySelector('[aria-label="歌詞本文"]')!.dispatchEvent(new WheelEvent("wheel"));
+    await tick();
+    const resume = [...panel.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === "現在行に戻る",
+    )!;
+    resume.click();
+    await tick();
+    expect(panel.textContent).not.toContain("現在行に戻る");
+    expect(document.activeElement).toBe(panel.querySelector('[aria-label="歌詞本文"]'));
+
+    const queue = [...root.querySelectorAll<HTMLButtonElement>("dialog button")].find((item) =>
+      item.textContent?.includes("キュー ("),
+    )!;
+    queue.click();
+    const queuePanel = await vi.waitFor(() => openPanel(root));
+    expect(queuePanel.textContent).toContain("再生キュー");
+    history.back();
+    await vi.waitFor(() => expect(queuePanel.isConnected).toBe(false));
+    await vi.waitFor(() => expect(document.activeElement).toBe(queue));
+    expect(lyricsPane()).toBe(panel);
+
     history.back();
     await vi.waitFor(() => expect(panel.isConnected).toBe(false));
     await vi.waitFor(() => expect(document.activeElement).toBe(opener));
     expect(history.state).toEqual(nowPlayingEntry);
     expect(root.querySelector("dialog")?.open).toBe(true);
     opener.click();
-    await vi.waitFor(() => openPanel(root));
+    await vi.waitFor(lyricsPane);
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     document.body.dispatchEvent(escape);
     expect(escape.defaultPrevented).toBe(true);
@@ -189,31 +222,40 @@ describe("Now Playing", () => {
     )!;
     opener.click();
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    expect(lyricsPane().textContent).toContain("読み込んでいます");
+    const transport = button("一時停止", root.querySelector("dialog")!);
     await player.playAt(1);
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     library.directory = directory();
-    await vi.waitFor(() => expect(openPanel(root).textContent).toContain("新しいフォルダーの歌詞"));
+    await vi.waitFor(() => expect(lyricsPane().textContent).toContain("新しいフォルダーの歌詞"));
     oldRoot.resolve({ kind: "plain", text: "古いフォルダーの歌詞" });
     songOne.resolve({ kind: "plain", text: "前の曲の歌詞" });
     await tick();
-    expect(openPanel(root).textContent).toContain("新しいフォルダーの歌詞");
+    expect(lyricsPane().textContent).toContain("新しいフォルダーの歌詞");
     expect(root.textContent).not.toMatch(/古いフォルダーの歌詞|前の曲の歌詞/);
     expect(read.mock.calls.slice(0, 2).every(([, , signal]) => signal.aborted)).toBe(true);
 
     permission = "denied";
     window.dispatchEvent(new Event("focus"));
-    await vi.waitFor(() => expect(openPanel(root).textContent).toContain("読み取り権限"));
+    await vi.waitFor(() => expect(lyricsPane().textContent).toContain("読み取り権限"));
     expect(root.textContent).not.toContain("新しいフォルダーの歌詞");
     permission = "granted";
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(4));
-    button("歌詞を閉じる").click();
+    opener.click();
     await vi.waitFor(() => expect(read.mock.calls[3]?.[2].aborted).toBe(true));
     closing.resolve({ kind: "plain", text: "閉じた歌詞" });
     await vi.waitFor(() => expect(document.activeElement).toBe(opener));
     opener.click();
-    await vi.waitFor(() => expect(openPanel(root).textContent).toContain("見つかりませんでした"));
+    await vi.waitFor(() => expect(lyricsPane().textContent).toContain("見つかりませんでした"));
     expect(root.textContent).not.toContain("閉じた歌詞");
+    expect(button("一時停止", root.querySelector("dialog")!)).toBe(transport);
+    opener.click();
+    await vi.waitFor(() => expect(document.activeElement).toBe(opener));
+    read.mockRejectedValueOnce(new Error("Unreadable lyrics"));
+    opener.click();
+    await vi.waitFor(() => expect(lyricsPane().textContent).toContain("読み込めませんでした"));
+    expect(button("一時停止", root.querySelector("dialog")!)).toBe(transport);
     app.unmount();
     mounted = false;
     expect(document.body.style.overflow).toBe("");

@@ -7,6 +7,7 @@ import {
 import {
   MAX_LYRIC_LINES,
   MAX_LYRICS_BYTES,
+  MAX_SYNCED_LYRIC_CHARS,
   parseLyricsText,
   syncedLyrics,
   type LyricLine,
@@ -52,6 +53,8 @@ function fromSylt(tag: ILyricsTag): Lyrics | undefined {
   if (pending?.text.trim()) lines.push({ ...pending, text: pending.text.trim() });
   if (tag.timeStampFormat === TimestampFormat.milliseconds) return syncedLyrics(lines);
   // MPEG frame indices alone cannot be used as seconds.
+  const outputLength = lines.reduce((sum, line) => sum + line.text.length, lines.length - 1);
+  if (outputLength > MAX_SYNCED_LYRIC_CHARS) return;
   const text = lines.map((line) => line.text).join("\n");
   if (text) return { kind: "plain", text };
 }
