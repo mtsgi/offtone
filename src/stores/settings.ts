@@ -7,8 +7,11 @@ import {
   isSortKey,
   isSortView,
   isTheme,
+  isVisualizerFrameRate,
+  isVisualizerMode,
   parseSettings,
   type AppSettings,
+  type VisualizerSettings,
 } from "../lib/settings";
 import { loadSettings, saveSettings } from "../lib/storage";
 import { readThemeHint, saveThemeHint } from "../lib/theme";
@@ -22,6 +25,7 @@ export const useSettingsStore = defineStore("settings", () => {
   const albumGrouping = computed(() => preferences.value.albumGrouping);
   const librarySort = computed(() => readonly(preferences.value.librarySort));
   const theme = computed(() => preferences.value.theme);
+  const visualizer = computed(() => readonly(preferences.value.visualizer));
   let restoreRequest: Promise<void> | undefined;
   let writes: Promise<void> = Promise.resolve();
   let revision = 0;
@@ -108,6 +112,22 @@ export const useSettingsStore = defineStore("settings", () => {
     if (isTheme(theme)) return update((current) => ({ ...current, theme }));
   }
 
+  function updateVisualizer(change: Partial<VisualizerSettings>): Promise<void> {
+    return update((current) => ({ ...current, visualizer: { ...current.visualizer, ...change } }));
+  }
+
+  function setVisualizerEnabled(enabled: boolean): Promise<void> {
+    return updateVisualizer({ enabled });
+  }
+
+  function setVisualizerMode(mode: unknown): Promise<void> | undefined {
+    if (isVisualizerMode(mode)) return updateVisualizer({ mode });
+  }
+
+  function setVisualizerFrameRate(frameRate: unknown): Promise<void> | undefined {
+    if (isVisualizerFrameRate(frameRate)) return updateVisualizer({ frameRate });
+  }
+
   function retrySave(): Promise<void> | undefined {
     if (saveFailed.value) return persist();
   }
@@ -117,6 +137,7 @@ export const useSettingsStore = defineStore("settings", () => {
     albumGrouping,
     librarySort,
     theme,
+    visualizer,
     ready: readonly(ready),
     saving: readonly(saving),
     saveFailed: readonly(saveFailed),
@@ -126,6 +147,9 @@ export const useSettingsStore = defineStore("settings", () => {
     setSortKey,
     setSortDirection,
     setTheme,
+    setVisualizerEnabled,
+    setVisualizerMode,
+    setVisualizerFrameRate,
     retrySave,
   };
 });

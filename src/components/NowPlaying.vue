@@ -13,10 +13,14 @@ import { useViewLayer } from "../composables/view-layer";
 import { trackArtist, trackTitle } from "../lib/music-catalog";
 import FavoriteToggle from "./FavoriteToggle.vue";
 import EqualizerControls from "./EqualizerControls.vue";
+import AudioVisualizer from "./AudioVisualizer.vue";
+import AudioVisualizerControls from "./AudioVisualizerControls.vue";
+import { useSettingsStore } from "../stores/settings";
 
 const props = defineProps<{ open: boolean; rootRevision: number }>();
 const emit = defineEmits<{ close: [] }>();
 const player = usePlayerStore();
+const { visualizer } = storeToRefs(useSettingsStore());
 const {
   queue,
   order,
@@ -170,6 +174,13 @@ onBeforeUnmount(hide);
         <p v-if="error" class="text-sm text-error" role="alert">{{ error }}</p>
       </div>
       <div class="now-playing-controls">
+        <div v-if="open" class="space-y-1">
+          <AudioVisualizerControls compact />
+          <AudioVisualizer
+            v-if="visualizer.enabled"
+            :active="!queuePanel.open.value && !sleepPanel.open.value && !equalizerPanel.open.value"
+          />
+        </div>
         <input
           type="range"
           class="h-11 w-full"

@@ -74,6 +74,7 @@ describe("settings", () => {
       settings.setTheme("dark"),
     ]);
     const expected = {
+      ...DEFAULT_SETTINGS,
       albumGrouping: "folder",
       librarySort: {
         tracks: { key: "title", direction: "desc" },
@@ -126,11 +127,13 @@ describe("settings", () => {
         artists: { key: "album", direction: 1 },
       },
       theme: "sepia",
+      visualizer: { enabled: "yes", mode: "waveform", frameRate: 120 },
     });
     const write = vi.spyOn(storage, "saveSettings");
     const settings = useSettingsStore();
     await settings.restore();
     const expected = {
+      ...DEFAULT_SETTINGS,
       albumGrouping: "folder",
       librarySort: {
         tracks: { key: "title", direction: "asc" },
@@ -139,6 +142,7 @@ describe("settings", () => {
         artists: { key: "library", direction: "asc" },
       },
       theme: "system",
+      visualizer: { ...DEFAULT_SETTINGS.visualizer, mode: "waveform" },
     };
     expect(settings.preferences).toEqual(expected);
     await settings.setAlbumGrouping("invalid");
@@ -148,8 +152,29 @@ describe("settings", () => {
     await settings.setSortDirection("artists", "wrong");
     await settings.setSortDirection("unknown", "desc");
     await settings.setTheme("sepia");
+    await settings.setVisualizerMode("bars");
+    await settings.setVisualizerFrameRate(90);
     expect(settings.preferences).toEqual(expected);
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it("starts with the visualizer off at 30 fps and restores mode and rate even while off", async () => {
+    const settings = useSettingsStore();
+    await settings.restore();
+    expect(settings.visualizer).toEqual({ enabled: false, mode: "spectrum", frameRate: 30 });
+    await Promise.all([
+      settings.setVisualizerEnabled(true),
+      settings.setVisualizerMode("waveform"),
+      settings.setVisualizerFrameRate(60),
+      settings.setVisualizerEnabled(false),
+    ]);
+    const restored = useSettingsStore(createPinia());
+    await restored.restore();
+    expect(restored.visualizer).toEqual({ enabled: false, mode: "waveform", frameRate: 60 });
+    await restored.setVisualizerEnabled(true);
+    const restarted = useSettingsStore(createPinia());
+    await restarted.restore();
+    expect(restarted.visualizer).toEqual({ enabled: true, mode: "waveform", frameRate: 60 });
   });
 
   it("retains the startup theme on read failure and retries a failed save with the live selection", async () => {

@@ -1,5 +1,6 @@
 <script setup vapor lang="ts">
 import DiagnosticsPanel from "./DiagnosticsPanel.vue";
+import AudioVisualizerControls from "./AudioVisualizerControls.vue";
 import UContainer from "@nuxt/ui/components/Container.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
 import { onMounted, ref } from "vue";
@@ -166,6 +167,10 @@ onMounted(() => heading.value?.focus());
           <span class="font-medium">{{ choice.label }}</span>
         </label>
       </fieldset>
+    </section>
+    <section aria-labelledby="settings-visualizer" class="space-y-4">
+      <h3 id="settings-visualizer" class="font-semibold">オーディオビジュアライザー</h3>
+      <AudioVisualizerControls />
     </section>
     <DiagnosticsPanel />
   </UContainer>
