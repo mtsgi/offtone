@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "scope": "./",
+  "start_url": "./index.html",
+  "name": "offtone 曲間再生の検証",
+  "short_name": "offtone PoC",
+  "lang": "ja",
+  "display": "standalone",
+  "theme_color": "#161d29",
+  "background_color": "#161d29",
+  "icons": [
+    { "src": "./fixtures/track-1.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "./fixtures/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
