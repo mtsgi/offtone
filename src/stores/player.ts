@@ -5,6 +5,7 @@ import type { Track } from "../lib/library";
 import type { RootId, TrackMetadata } from "../lib/catalog";
 import { readSavedPlayback, type SavedPlayback } from "../lib/playback-session";
 import { loadPlayback, savePlayback } from "../lib/storage";
+import { useInsightsStore } from "./insights";
 import { usePlayHistoryStore } from "./play-history";
 import {
   equalizerBands,
@@ -29,11 +30,18 @@ interface PlaybackSession {
 export const usePlayerStore = defineStore("player", () => {
   let session: PlaybackSession = { ready: false, dirty: false };
   const history = usePlayHistoryStore();
+  const insights = useInsightsStore();
   const equalizerSettings = shallowRef(loadEqualizer());
   const equalizerSaveFailed = shallowRef(false);
   const player = createPlayer(
     undefined,
-    (track) => history.beginAttempt(session.rootId, track),
+    (track) => {
+      const rootId = session.rootId;
+      const qualify = history.beginAttempt(rootId, track);
+      const onListening = insights.beginSession(rootId, track);
+      if (!qualify && !onListening) return;
+      return { qualify, onListening };
+    },
     equalizerSettings.value,
   );
   const state = shallowRef(player.getState());
@@ -67,7 +75,7 @@ export const usePlayerStore = defineStore("player", () => {
   async function flushPlayback(): Promise<void> {
     player.refreshPosition();
     await saveNow();
-    await history.flush();
+    await Promise.all([history.flush(), insights.flush()]);
   }
   const onPageHide = () => void flushPlayback();
   window.addEventListener("pagehide", onPageHide);

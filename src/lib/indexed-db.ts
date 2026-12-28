@@ -1,5 +1,5 @@
 const DATABASE = "offtone";
-const VERSION = 4;
+const VERSION = 5;
 export const SETTINGS = "settings";
 export const ROOTS = "roots";
 export const TRACKS = "tracks";
@@ -8,9 +8,13 @@ export const PLAYLISTS = "playlists";
 export const PLAYLIST_ENTRIES = "playlistEntries";
 export const PLAY_HISTORY = "playHistory";
 export const PLAY_STATS = "playStats";
+export const LISTENING_DAILY = "listeningDaily";
+export const LISTENING_DAILY_TRACKS = "listeningDailyTracks";
+export const LISTENING_TRACK_TOTALS = "listeningTrackTotals";
 export const PLAY_HISTORY_LIMIT = 1000;
 export const PLAY_HISTORY_ATTEMPT_INDEX = "byRootAttempt";
 export const playHistoryOrderKey = (rootId: string) => ["play-history-order", rootId];
+export const insightsMetaKey = (rootId: string) => ["insights-meta", rootId];
 
 function addLibraryStores(db: IDBDatabase): void {
   const favorites = db.createObjectStore(FAVORITES, { keyPath: "trackId" });
@@ -51,6 +55,19 @@ function addHistoryAttemptOrder(tx: IDBTransaction): void {
     else cursor.delete();
     cursor.continue();
   };
+}
+
+function addInsightsStores(db: IDBDatabase): void {
+  if (!db.objectStoreNames.contains(LISTENING_DAILY)) {
+    db.createObjectStore(LISTENING_DAILY, { keyPath: ["rootId", "date"] });
+  }
+  if (!db.objectStoreNames.contains(LISTENING_DAILY_TRACKS)) {
+    db.createObjectStore(LISTENING_DAILY_TRACKS, { keyPath: ["rootId", "date", "trackId"] });
+  }
+  if (!db.objectStoreNames.contains(LISTENING_TRACK_TOTALS)) {
+    const totals = db.createObjectStore(LISTENING_TRACK_TOTALS, { keyPath: "trackId" });
+    totals.createIndex("byRootListenedMs", ["rootId", "listenedMs"]);
+  }
 }
 
 /** DB を消去せず、原因を UI に伝えられるようにする。 */
@@ -96,6 +113,7 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (event.oldVersion < 3) addLibraryStores(db);
       if (event.oldVersion < 4) addHistoryAttemptOrder(open.transaction!);
+      addInsightsStores(db);
     };
     open.onblocked = () => {
       settled = true;

@@ -1,5 +1,8 @@
 import { assertTrackInRoot, type RootId, type TrackId } from "./catalog";
 import {
+  LISTENING_DAILY,
+  LISTENING_DAILY_TRACKS,
+  LISTENING_TRACK_TOTALS,
   PLAY_HISTORY,
   PLAY_HISTORY_ATTEMPT_INDEX,
   PLAY_HISTORY_LIMIT,
@@ -12,6 +15,7 @@ import {
   readRequest,
   runTransaction,
 } from "./indexed-db";
+import { applyPlayCountInTransaction } from "./listening-insights";
 
 export type PlayEventId = string;
 
@@ -52,6 +56,14 @@ interface HistoryOrder {
 }
 
 const HISTORY_MUTATION_STORES = [PLAY_HISTORY, PLAY_STATS, SETTINGS];
+const PLAY_RECORD_STORES = [
+  PLAY_HISTORY,
+  PLAY_STATS,
+  SETTINGS,
+  LISTENING_DAILY,
+  LISTENING_DAILY_TRACKS,
+  LISTENING_TRACK_TOTALS,
+];
 const HISTORY_ORDER = "byRootPlayedAt";
 const STATS_RECENT_ORDER = "byRootLastPlayedAt";
 
@@ -150,7 +162,7 @@ export async function recordPlay(rootId: RootId, input: PlayEventInput): Promise
   if (attempt.rootId !== rootId || !Number.isSafeInteger(sequence) || sequence < 1)
     throw new TypeError("Expected a playback attempt for the specified root");
 
-  return runTransaction(HISTORY_MUTATION_STORES, "readwrite", async (tx) => {
+  return runTransaction(PLAY_RECORD_STORES, "readwrite", async (tx) => {
     const settings = tx.objectStore(SETTINGS);
     const order = await readHistoryOrder(settings, rootId);
     if (sequence <= (order.discardedThrough ?? 0)) return false;
@@ -163,23 +175,24 @@ export async function recordPlay(rootId: RootId, input: PlayEventInput): Promise
 
     const stats = tx.objectStore(PLAY_STATS);
     const previous: PlayStats | undefined = await readRequest(stats.get(trackId));
-    await readRequest(
-      history.add({
-        id,
-        trackId,
-        playedAt,
-        rootId,
-        attemptSequence: sequence,
-      } satisfies StoredPlayHistoryEntry),
-    );
-    await readRequest(
-      stats.put({
-        trackId,
-        rootId,
-        playCount: (previous?.playCount ?? 0) + 1,
-        lastPlayedAt: Math.max(previous?.lastPlayedAt ?? playedAt, playedAt),
-      } satisfies PlayStats),
-    );
+    const historyRequest = history.add({
+      id,
+      trackId,
+      playedAt,
+      rootId,
+      attemptSequence: sequence,
+    } satisfies StoredPlayHistoryEntry);
+    const statsRequest = stats.put({
+      trackId,
+      rootId,
+      playCount: (previous?.playCount ?? 0) + 1,
+      lastPlayedAt: Math.max(previous?.lastPlayedAt ?? playedAt, playedAt),
+    } satisfies PlayStats);
+    await Promise.all([
+      readRequest(historyRequest),
+      readRequest(statsRequest),
+      applyPlayCountInTransaction(tx, rootId, trackId, playedAt),
+    ]);
 
     const overflow = (await readRequest(index.count(indexPrefix(rootId)))) - PLAY_HISTORY_LIMIT;
     if (overflow > 0) {
