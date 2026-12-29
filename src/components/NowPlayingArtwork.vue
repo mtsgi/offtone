@@ -1,12 +1,28 @@
 <script setup vapor lang="ts">
 import UIcon from "@nuxt/ui/components/Icon.vue";
-import { nextTick, onBeforeUnmount, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, shallowRef, watch } from "vue";
 import { artworkEdge, type ArtworkEdge } from "../lib/artwork-size";
 import type { Track } from "../lib/library";
 import { LocalArtwork } from "../lib/local-artwork";
+import type { NowPlayingDisplayMode } from "../lib/settings";
 import ArtworkImage from "./ArtworkImage.vue";
 
-const props = defineProps<{ open: boolean; track?: Track; rootRevision: number }>();
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    track?: Track;
+    rootRevision: number;
+    displayMode?: NowPlayingDisplayMode;
+    spinning?: boolean;
+    compact?: boolean;
+  }>(),
+  {
+    displayMode: "standard",
+    spinning: false,
+    compact: false,
+  },
+);
+const recordView = computed(() => props.displayMode === "record" && !props.compact);
 const frame = shallowRef<HTMLDivElement>();
 const layers = shallowRef<{ url: string; ready: boolean }[]>([]);
 const artwork = new LocalArtwork();
@@ -134,20 +150,31 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="now-playing-art-wrap">
-    <div ref="frame" class="artwork now-playing-art" aria-hidden="true">
-      <UIcon name="i-lucide-music-2" class="art-placeholder text-muted" />
-      <ArtworkImage :src="track?.artworkUrl" />
-      <img
-        v-for="layer in layers"
-        :key="layer.url"
-        :src="layer.url"
-        :data-ready="layer.ready ? '' : undefined"
-        class="now-playing-art-detail absolute inset-0 h-full w-full object-cover"
-        alt=""
-        @load="(event) => reveal(event, layer.url)"
-        @error="discard(layer.url)"
-      />
+  <div
+    class="now-playing-art-wrap"
+    :data-record="recordView ? '' : undefined"
+    :data-spinning="recordView && spinning ? 'true' : 'false'"
+  >
+    <div class="now-playing-art-stage" aria-hidden="true">
+      <div class="now-playing-art-rotor">
+        <div v-if="recordView" class="record-grooves" />
+        <div ref="frame" class="artwork now-playing-art">
+          <UIcon name="i-lucide-music-2" class="art-placeholder text-muted" />
+          <ArtworkImage :src="track?.artworkUrl" />
+          <img
+            v-for="layer in layers"
+            :key="layer.url"
+            :src="layer.url"
+            :data-ready="layer.ready ? '' : undefined"
+            class="now-playing-art-detail absolute inset-0 h-full w-full object-cover"
+            alt=""
+            @load="(event) => reveal(event, layer.url)"
+            @error="discard(layer.url)"
+          />
+        </div>
+        <div v-if="recordView" class="record-spindle" />
+      </div>
+      <div v-if="recordView" class="record-sheen" />
     </div>
   </div>
 </template>

@@ -128,6 +128,8 @@ describe("settings", () => {
       },
       theme: "sepia",
       visualizer: { enabled: "yes", mode: "waveform", frameRate: 120 },
+      nowPlayingMode: "cassette",
+      ambientAudioReactive: "no",
     });
     const write = vi.spyOn(storage, "saveSettings");
     const settings = useSettingsStore();
@@ -154,8 +156,29 @@ describe("settings", () => {
     await settings.setTheme("sepia");
     await settings.setVisualizerMode("bars");
     await settings.setVisualizerFrameRate(90);
+    await settings.setNowPlayingMode("cassette");
     expect(settings.preferences).toEqual(expected);
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it("defaults Now Playing display mode to standard and persists mode and ambient audio reactivity", async () => {
+    const settings = useSettingsStore();
+    await settings.restore();
+    expect(settings.nowPlayingMode).toBe("standard");
+    expect(settings.ambientAudioReactive).toBe(true);
+    await Promise.all([
+      settings.setNowPlayingMode("record"),
+      settings.setAmbientAudioReactive(false),
+    ]);
+    const restored = useSettingsStore(createPinia());
+    await restored.restore();
+    expect(restored.nowPlayingMode).toBe("record");
+    expect(restored.ambientAudioReactive).toBe(false);
+    await restored.setNowPlayingMode("ambient");
+    const restarted = useSettingsStore(createPinia());
+    await restarted.restore();
+    expect(restarted.nowPlayingMode).toBe("ambient");
+    expect(restarted.ambientAudioReactive).toBe(false);
   });
 
   it("starts with the visualizer off at 30 fps and restores mode and rate even while off", async () => {

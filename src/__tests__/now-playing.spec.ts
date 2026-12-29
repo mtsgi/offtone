@@ -35,6 +35,8 @@ let createUrl: ReturnType<typeof vi.fn>;
 let revokeUrl: ReturnType<typeof vi.fn>;
 let systemScheme: EventTarget;
 let systemDark: boolean;
+let motionScheme: EventTarget;
+let reducedMotion: boolean;
 function button(label: string, within: ParentNode = root) {
   const found = within.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   if (!found) throw new Error(`Missing button: ${label}`);
@@ -54,7 +56,12 @@ beforeEach(() => {
   systemDark = false;
   systemScheme = new EventTarget();
   Object.defineProperty(systemScheme, "matches", { get: () => systemDark });
-  vi.stubGlobal("matchMedia", () => systemScheme);
+  reducedMotion = false;
+  motionScheme = new EventTarget();
+  Object.defineProperty(motionScheme, "matches", { get: () => reducedMotion });
+  vi.stubGlobal("matchMedia", (query: string) =>
+    query === "(prefers-reduced-motion: reduce)" ? motionScheme : systemScheme,
+  );
   vi.stubGlobal("indexedDB", new IDBFactory());
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (
     this: HTMLMediaElement,
@@ -876,6 +883,235 @@ describe("Now Playing", () => {
     expect(root.textContent).toContain("second");
     expect(root.querySelector("footer img")).toBeNull();
     expect(root.querySelector("dialog img")).toBeNull();
+  });
+
+  it("switches display modes without disturbing playback, persists selection, and lets Settings reset to standard", async () => {
+    const settings = useSettingsStore();
+    await settings.restore();
+    const mediaSession = {
+      metadata: null as unknown,
+      playbackState: "none",
+      setActionHandler: vi.fn(),
+      setPositionState: vi.fn(),
+    };
+    vi.stubGlobal(
+      "MediaMetadata",
+      function (this: Record<string, unknown>, init: Record<string, unknown>) {
+        Object.assign(this, init);
+      },
+    );
+    Object.defineProperty(navigator, "mediaSession", {
+      configurable: true,
+      value: mediaSession,
+    });
+
+    const first = track("first.mp3");
+    first.metadata = { title: "Vinyl Song", artist: "Artist", album: "Album" };
+    player.setTracks([first, track("second.mp3")]);
+    await player.playAt(0);
+    player.setShuffle(true);
+    player.setRepeat("all");
+    Object.defineProperty(audio!, "duration", { configurable: true, value: 180 });
+    audio!.currentTime = 35;
+    audio!.dispatchEvent(new Event("timeupdate"));
+    await tick();
+
+    const { queue, order, currentId } = player;
+    const source = audio!.src;
+    const metadataBefore = mediaSession.metadata;
+    const activateSpy = vi.spyOn(player, "activateAudioProcessing");
+    const analyserSpy = vi.spyOn(player, "createAudioAnalyser");
+
+    miniPlayerButton().click();
+    await tick();
+    const dialog = root.querySelector<HTMLDialogElement>("dialog.now-playing")!;
+    expect(dialog.dataset.displayMode).toBe("standard");
+
+    const modeButton = button("表示モード: 標準", dialog);
+    modeButton.click();
+    const panel = await vi.waitFor(() => openPanel(dialog));
+    expect(panel.textContent).toContain("再生画面の表示");
+
+    panel
+      .querySelector<HTMLInputElement>('input[name="now-playing-display-mode"][value="record"]')!
+      .click();
+    await vi.waitFor(() => expect(settings.saving).toBe(false));
+    await tick();
+    expect(settings.nowPlayingMode).toBe("record");
+    expect(dialog.dataset.displayMode).toBe("record");
+    expect(dialog.querySelector(".now-playing-art-wrap")?.hasAttribute("data-record")).toBe(true);
+
+    panel
+      .querySelector<HTMLInputElement>('input[name="now-playing-display-mode"][value="ambient"]')!
+      .click();
+    await vi.waitFor(() => expect(settings.saving).toBe(false));
+    await tick();
+    expect(settings.nowPlayingMode).toBe("ambient");
+    expect(dialog.dataset.displayMode).toBe("ambient");
+    expect(dialog.querySelector(".now-playing-ambient")).not.toBeNull();
+    expect(dialog.style.getPropertyValue("--ambient-bg")).toMatch(/^#[0-9a-f]{6}$/);
+    expect(activateSpy).not.toHaveBeenCalled();
+    expect(analyserSpy).not.toHaveBeenCalled();
+
+    history.back();
+    await vi.waitFor(() =>
+      expect(dialog.querySelector('[role="dialog"][data-state="open"]')).toBeNull(),
+    );
+    expect(dialog.open).toBe(true);
+    expect(document.activeElement).toBe(button("表示モード: アンビエント", dialog));
+
+    // Playback, queue, shuffle, repeat, Audio element, and Media Session remain untouched.
+    expect(player.playing).toBe(true);
+    expect(player.currentTime).toBe(35);
+    expect(player.queue).toBe(queue);
+    expect(player.order).toBe(order);
+    expect(player.currentId).toBe(currentId);
+    expect(player.shuffle).toBe(true);
+    expect(player.repeat).toBe("all");
+    expect(audio!.src).toBe(source);
+    expect(created).toHaveBeenCalledOnce();
+    expect(createUrl).toHaveBeenCalledOnce();
+    expect(mediaSession.metadata).toBe(metadataBefore);
+
+    // Close Now Playing, open Settings, and reset to standard from Appearance.
+    button("再生中の画面を閉じる").click();
+    await vi.waitFor(() => expect(dialog.open).toBe(false));
+    button("設定を開く").click();
+    await tick();
+    const settingsRadio = root.querySelector<HTMLInputElement>(
+      'input[name="settings-now-playing-mode"][value="standard"]',
+    )!;
+    expect(
+      root.querySelector<HTMLInputElement>(
+        'input[name="settings-now-playing-mode"][value="ambient"]',
+      )!.checked,
+    ).toBe(true);
+    settingsRadio.click();
+    await vi.waitFor(() => expect(settings.saving).toBe(false));
+    expect(settings.nowPlayingMode).toBe("standard");
+  });
+
+  it("spins record artwork only while playing, visible, unobstructed, and motion-enabled, and handles missing artwork", async () => {
+    const settings = useSettingsStore();
+    await settings.restore();
+    await settings.setNowPlayingMode("record");
+
+    let hidden = false;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+
+    player.setTracks([track("no-cover.mp3")]);
+    await player.playAt(0);
+    miniPlayerButton().click();
+    await tick();
+
+    const dialog = root.querySelector<HTMLDialogElement>("dialog.now-playing")!;
+    const artWrap = dialog.querySelector<HTMLElement>(".now-playing-art-wrap")!;
+    expect(artWrap.hasAttribute("data-record")).toBe(true);
+    expect(artWrap.dataset.spinning).toBe("true");
+    expect(dialog.querySelector(".art-placeholder")).not.toBeNull();
+    expect(dialog.querySelector(".record-spindle")).not.toBeNull();
+
+    // Pausing stops spinning; resuming restarts spinning.
+    await player.toggle();
+    await tick();
+    expect(artWrap.dataset.spinning).toBe("false");
+    await player.toggle();
+    await tick();
+    expect(artWrap.dataset.spinning).toBe("true");
+
+    // Tab hidden / pagehide / freeze stop spinning.
+    hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await tick();
+    expect(artWrap.dataset.spinning).toBe("false");
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await tick();
+    expect(artWrap.dataset.spinning).toBe("true");
+
+    window.dispatchEvent(new Event("pagehide"));
+    await tick();
+    expect(artWrap.dataset.spinning).toBe("false");
+    window.dispatchEvent(new Event("pageshow"));
+    await tick();
+    expect(artWrap.dataset.spinning).toBe("true");
+
+    document.dispatchEvent(new Event("freeze"));
+    await tick();
+    expect(artWrap.dataset.spinning).toBe("false");
+    document.dispatchEvent(new Event("resume"));
+    await tick();
+    expect(artWrap.dataset.spinning).toBe("true");
+
+    // Reduced Motion stops spinning.
+    reducedMotion = true;
+    motionScheme.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
+    await tick();
+    expect(artWrap.dataset.spinning).toBe("false");
+    reducedMotion = false;
+    motionScheme.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+    await tick();
+    expect(artWrap.dataset.spinning).toBe("true");
+
+    // Opening a sheet pauses spinning; closing resumes.
+    const queueTrigger = [...dialog.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("キュー ("),
+    )!;
+    queueTrigger.click();
+    await vi.waitFor(() => openPanel(dialog));
+    expect(artWrap.dataset.spinning).toBe("false");
+    history.back();
+    await vi.waitFor(() =>
+      expect(dialog.querySelector('[role="dialog"][data-state="open"]')).toBeNull(),
+    );
+    expect(artWrap.dataset.spinning).toBe("true");
+  });
+
+  it("preserves lyrics, panels, Back, Esc, and focus restoration in ambient mode", async () => {
+    const settings = useSettingsStore();
+    await settings.restore();
+    await settings.setNowPlayingMode("ambient");
+    vi.spyOn(localLyrics, "readLocalLyrics").mockResolvedValue({
+      kind: "plain",
+      text: "アンビエントと歌詞の共存",
+    });
+
+    player.setTracks([track("ambient.mp3")]);
+    await player.playAt(0);
+    miniPlayerButton().click();
+    await tick();
+
+    const dialog = root.querySelector<HTMLDialogElement>("dialog.now-playing")!;
+    const backdrop = dialog.querySelector<HTMLElement>(".now-playing-ambient")!;
+    expect(backdrop.dataset.animating).toBe("true");
+
+    const lyricsButton = [...dialog.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === "歌詞",
+    )!;
+    lyricsButton.click();
+    await vi.waitFor(() => expect(lyricsPane().textContent).toContain("アンビエントと歌詞の共存"));
+    expect(dialog.hasAttribute("data-lyrics")).toBe(true);
+    expect(backdrop.dataset.animating).toBe("false");
+
+    // Open display mode sheet on top of lyrics, close via Esc, then close lyrics via Back.
+    const modeButton = button("表示モード: アンビエント", dialog);
+    modeButton.click();
+    await vi.waitFor(() => openPanel(dialog));
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(() =>
+      expect(dialog.querySelector('[role="dialog"][data-state="open"]')).toBeNull(),
+    );
+    expect(document.activeElement).toBe(modeButton);
+    expect(lyricsPane().isConnected).toBe(true);
+
+    history.back();
+    await vi.waitFor(() => expect(dialog.querySelector("#now-playing-lyrics")).toBeNull());
+    expect(document.activeElement).toBe(lyricsButton);
+    expect(dialog.open).toBe(true);
+    expect(dialog.dataset.displayMode).toBe("ambient");
+    expect(backdrop.dataset.animating).toBe("true");
   });
 });
 

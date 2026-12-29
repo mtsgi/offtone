@@ -2,16 +2,20 @@
 import UButton from "@nuxt/ui/components/Button.vue";
 import UIcon from "@nuxt/ui/components/Icon.vue";
 import UInput from "@nuxt/ui/components/Input.vue";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { usePlayerStore } from "../stores/player";
 import { isSleepTimerMinutes, MAX_SLEEP_TIMER_MINUTES, type RepeatMode } from "../lib/player";
 import { formatTime } from "../lib/format-time";
 import NowPlayingArtwork from "./NowPlayingArtwork.vue";
+import NowPlayingAmbient from "./NowPlayingAmbient.vue";
 import NowPlayingLyrics from "./NowPlayingLyrics.vue";
 import ActionPanel from "./ActionPanel.vue";
 import { useViewLayer } from "../composables/view-layer";
+import { usePageActivity } from "../composables/page-activity";
 import { trackArtist, trackTitle } from "../lib/music-catalog";
+import type { AmbientSurfaceTokens } from "../lib/artwork-colors";
+import { NOW_PLAYING_MODES, type NowPlayingDisplayMode } from "../lib/settings";
 import FavoriteToggle from "./FavoriteToggle.vue";
 import EqualizerControls from "./EqualizerControls.vue";
 import AudioVisualizer from "./AudioVisualizer.vue";
@@ -21,7 +25,13 @@ import { useSettingsStore } from "../stores/settings";
 const props = defineProps<{ open: boolean; rootRevision: number }>();
 const emit = defineEmits<{ close: [] }>();
 const player = usePlayerStore();
-const { visualizer } = storeToRefs(useSettingsStore());
+const settings = useSettingsStore();
+const {
+  visualizer,
+  nowPlayingMode,
+  ambientAudioReactive,
+  ready: settingsReady,
+} = storeToRefs(settings);
 const {
   queue,
   order,
@@ -37,13 +47,61 @@ const {
   audioRoute,
   error,
 } = storeToRefs(player);
+const { visible: pageVisible, reducedMotion } = usePageActivity();
 const queuePanel = useViewLayer("queue");
 const sleepPanel = useViewLayer("sleep-timer");
 const equalizerPanel = useViewLayer("equalizer");
+const displayModePanel = useViewLayer("display-mode");
 type NowPlayingMode = "artwork" | "lyrics";
 // A mode occupies a history entry, so Back returns to artwork before leaving the player.
 const lyricsView = useViewLayer("lyrics", () => closeButton.value);
 const mode = computed<NowPlayingMode>(() => (lyricsView.open.value ? "lyrics" : "artwork"));
+
+const displayModeChoices: {
+  value: NowPlayingDisplayMode;
+  label: string;
+  description: string;
+}[] = [
+  { value: "standard", label: "標準（初期設定）", description: "ジャケットと操作を見やすく表示" },
+  { value: "record", label: "レコード", description: "再生中にジャケットをレコード盤のように回転" },
+  { value: "ambient", label: "アンビエント", description: "ジャケットの色から穏やかな背景を生成" },
+];
+const displayModeIcons: Record<NowPlayingDisplayMode, string> = {
+  standard: "i-lucide-image",
+  record: "i-lucide-disc-3",
+  ambient: "i-lucide-sparkles",
+};
+const displayModeIcon = computed(() => displayModeIcons[nowPlayingMode.value]);
+const anySheetOpen = computed(
+  () =>
+    queuePanel.open.value ||
+    sleepPanel.open.value ||
+    equalizerPanel.open.value ||
+    displayModePanel.open.value,
+);
+const motionActive = computed(
+  () =>
+    props.open &&
+    playing.value &&
+    pageVisible.value &&
+    !reducedMotion.value &&
+    !anySheetOpen.value &&
+    !lyricsView.open.value,
+);
+const ambientAudioNote = computed(() =>
+  audioRoute.value === "bypass" || audioRoute.value === "equalizer"
+    ? "現在の音声出力に合わせて背景が緩やかに動きます。"
+    : "イコライザーやビジュアライザーで Web Audio を有効にしている間のみ連動します。通常再生のままでも背景表示は利用できます。",
+);
+const ambientSurface = shallowRef<AmbientSurfaceTokens>();
+const dialogStyle = computed(() => {
+  if (nowPlayingMode.value !== "ambient" || !ambientSurface.value) return undefined;
+  return {
+    "--ambient-bg": ambientSurface.value.background,
+    "--ambient-accent": ambientSurface.value.accent,
+    "--ambient-scrim": ambientSurface.value.scrim,
+  };
+});
 
 function toggleLyrics(event: MouseEvent) {
   if (lyricsView.open.value) lyricsView.close();
@@ -96,7 +154,8 @@ function cancelSleepTimer() {
   sleepPanel.close();
 }
 function closeTopPanel() {
-  if (equalizerPanel.open.value) equalizerPanel.close();
+  if (displayModePanel.open.value) displayModePanel.close();
+  else if (equalizerPanel.open.value) equalizerPanel.close();
   else if (sleepPanel.open.value) sleepPanel.close();
   else if (queuePanel.open.value) queuePanel.close();
   else if (lyricsView.open.value) lyricsView.close();
@@ -160,11 +219,21 @@ onBeforeUnmount(() => {
   <dialog
     ref="dialog"
     class="now-playing"
+    :data-display-mode="nowPlayingMode"
+    :data-lyrics="mode === 'lyrics' ? '' : undefined"
+    :style="dialogStyle"
     aria-labelledby="now-playing-label"
     aria-modal="true"
     @cancel.prevent="closeTopPanel"
   >
-    <div class="now-playing-content" :data-mode="mode">
+    <NowPlayingAmbient
+      v-if="open && nowPlayingMode === 'ambient'"
+      :track="current"
+      :motion-active="motionActive"
+      :audio-reactive="ambientAudioReactive"
+      @surface="ambientSurface = $event"
+    />
+    <div class="now-playing-content" :data-mode="mode" :data-display-mode="nowPlayingMode">
       <header class="now-playing-header">
         <button
           ref="closeButton"
@@ -176,19 +245,39 @@ onBeforeUnmount(() => {
           <UIcon name="i-lucide-chevron-down" />
         </button>
         <h2 id="now-playing-label" class="text-sm font-semibold">再生中</h2>
-        <UButton
-          v-if="open && current"
-          :color="mode === 'lyrics' ? 'primary' : 'neutral'"
-          :variant="mode === 'lyrics' ? 'soft' : 'ghost'"
-          icon="i-lucide-text-quote"
-          class="min-h-11 justify-self-end"
-          :aria-pressed="mode === 'lyrics'"
-          :aria-controls="mode === 'lyrics' ? 'now-playing-lyrics' : undefined"
-          @click="toggleLyrics"
-          >歌詞</UButton
-        >
+        <div v-if="open && current" class="now-playing-header-actions">
+          <UButton
+            :color="nowPlayingMode !== 'standard' ? 'primary' : 'neutral'"
+            :variant="nowPlayingMode !== 'standard' ? 'soft' : 'ghost'"
+            :icon="displayModeIcon"
+            class="min-h-11 min-w-11 justify-center"
+            aria-haspopup="dialog"
+            :aria-label="`表示モード: ${NOW_PLAYING_MODES[nowPlayingMode]}`"
+            :title="`表示モード: ${NOW_PLAYING_MODES[nowPlayingMode]}`"
+            @click="displayModePanel.show($event.currentTarget as HTMLElement)"
+          >
+            <span class="hidden sm:inline">表示</span>
+          </UButton>
+          <UButton
+            :color="mode === 'lyrics' ? 'primary' : 'neutral'"
+            :variant="mode === 'lyrics' ? 'soft' : 'ghost'"
+            icon="i-lucide-text-quote"
+            class="min-h-11"
+            :aria-pressed="mode === 'lyrics'"
+            :aria-controls="mode === 'lyrics' ? 'now-playing-lyrics' : undefined"
+            @click="toggleLyrics"
+            >歌詞</UButton
+          >
+        </div>
       </header>
-      <NowPlayingArtwork :open="open" :track="current" :root-revision="rootRevision" />
+      <NowPlayingArtwork
+        :open="open"
+        :track="current"
+        :root-revision="rootRevision"
+        :display-mode="nowPlayingMode"
+        :spinning="motionActive && nowPlayingMode === 'record'"
+        :compact="mode === 'lyrics'"
+      />
       <NowPlayingLyrics v-if="open && mode === 'lyrics'" />
       <div class="now-playing-info">
         <div class="now-playing-track">
@@ -206,10 +295,7 @@ onBeforeUnmount(() => {
         <p v-if="error" class="text-sm text-error" role="alert">{{ error }}</p>
       </div>
       <div class="now-playing-controls">
-        <AudioVisualizer
-          v-if="open && visualizer.enabled"
-          :active="!queuePanel.open.value && !sleepPanel.open.value && !equalizerPanel.open.value"
-        />
+        <AudioVisualizer v-if="open && visualizer.enabled" :active="!anySheetOpen" />
         <div class="now-playing-timeline">
           <input
             type="range"
@@ -334,6 +420,58 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <!-- Action panels stay inside the native dialog's top layer. -->
+    <ActionPanel
+      v-if="open"
+      sheet
+      :portal="false"
+      :open="displayModePanel.open.value"
+      title="再生画面の表示"
+      @close="displayModePanel.close"
+    >
+      <div v-if="displayModePanel.open.value" class="space-y-4">
+        <fieldset class="space-y-2" :disabled="!settingsReady">
+          <legend class="mb-2 text-sm font-medium">表示モード</legend>
+          <label
+            v-for="choice in displayModeChoices"
+            :key="choice.value"
+            class="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-default p-3 has-checked:border-primary has-focus-visible:outline-2"
+          >
+            <input
+              type="radio"
+              name="now-playing-display-mode"
+              :value="choice.value"
+              :checked="nowPlayingMode === choice.value"
+              class="mt-1 shrink-0 accent-primary"
+              @change="settings.setNowPlayingMode(choice.value)"
+            />
+            <span class="min-w-0 space-y-0.5">
+              <span class="block text-sm font-medium">{{ choice.label }}</span>
+              <span class="block text-xs text-muted">{{ choice.description }}</span>
+            </span>
+          </label>
+        </fieldset>
+        <div v-if="nowPlayingMode === 'ambient'" class="space-y-2 border-t border-default pt-3">
+          <label class="flex min-h-11 cursor-pointer items-start gap-3">
+            <input
+              type="checkbox"
+              class="mt-1 shrink-0 accent-primary"
+              :checked="ambientAudioReactive"
+              :disabled="!settingsReady"
+              @change="
+                settings.setAmbientAudioReactive(($event.target as HTMLInputElement).checked)
+              "
+            />
+            <span class="min-w-0 space-y-0.5">
+              <span class="block text-sm font-medium">音に合わせて背景を揺らす</span>
+              <span class="block text-xs text-muted">{{ ambientAudioNote }}</span>
+            </span>
+          </label>
+        </div>
+        <p v-if="reducedMotion" class="text-xs text-muted" role="status">
+          動きを減らす設定に合わせて回転や背景のアニメーションを停止しています。
+        </p>
+      </div>
+    </ActionPanel>
     <ActionPanel
       sheet
       :portal="false"
