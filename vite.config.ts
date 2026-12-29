@@ -66,6 +66,8 @@ export default defineConfig({
             "lucide:arrow-down",
             "lucide:arrow-left",
             "lucide:disc-3",
+            "lucide:image",
+            "lucide:sparkles",
             "lucide:ellipsis",
             "lucide:heart",
             "lucide:user",

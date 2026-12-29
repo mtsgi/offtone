@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import {
   DEFAULT_SETTINGS,
   isAlbumGrouping,
+  isNowPlayingDisplayMode,
   isSortDirection,
   isSortKey,
   isSortView,
@@ -26,6 +27,8 @@ export const useSettingsStore = defineStore("settings", () => {
   const librarySort = computed(() => readonly(preferences.value.librarySort));
   const theme = computed(() => preferences.value.theme);
   const visualizer = computed(() => readonly(preferences.value.visualizer));
+  const nowPlayingMode = computed(() => preferences.value.nowPlayingMode);
+  const ambientAudioReactive = computed(() => preferences.value.ambientAudioReactive);
   let restoreRequest: Promise<void> | undefined;
   let writes: Promise<void> = Promise.resolve();
   let revision = 0;
@@ -128,6 +131,15 @@ export const useSettingsStore = defineStore("settings", () => {
     if (isVisualizerFrameRate(frameRate)) return updateVisualizer({ frameRate });
   }
 
+  function setNowPlayingMode(mode: unknown): Promise<void> | undefined {
+    if (isNowPlayingDisplayMode(mode))
+      return update((current) => ({ ...current, nowPlayingMode: mode }));
+  }
+
+  function setAmbientAudioReactive(enabled: boolean): Promise<void> {
+    return update((current) => ({ ...current, ambientAudioReactive: enabled }));
+  }
+
   function retrySave(): Promise<void> | undefined {
     if (saveFailed.value) return persist();
   }
@@ -138,6 +150,8 @@ export const useSettingsStore = defineStore("settings", () => {
     librarySort,
     theme,
     visualizer,
+    nowPlayingMode,
+    ambientAudioReactive,
     ready: readonly(ready),
     saving: readonly(saving),
     saveFailed: readonly(saveFailed),
@@ -150,6 +164,8 @@ export const useSettingsStore = defineStore("settings", () => {
     setVisualizerEnabled,
     setVisualizerMode,
     setVisualizerFrameRate,
+    setNowPlayingMode,
+    setAmbientAudioReactive,
     retrySave,
   };
 });

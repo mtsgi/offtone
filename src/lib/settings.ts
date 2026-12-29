@@ -34,11 +34,20 @@ export interface VisualizerSettings {
   frameRate: VisualizerFrameRate;
 }
 
+export const NOW_PLAYING_MODES = {
+  standard: "標準",
+  record: "レコード",
+  ambient: "アンビエント",
+} as const;
+export type NowPlayingDisplayMode = keyof typeof NOW_PLAYING_MODES;
+
 export interface AppSettings {
   albumGrouping: AlbumGrouping;
   librarySort: { [V in SortView]: SortOrder<V> };
   theme: Theme;
   visualizer: VisualizerSettings;
+  nowPlayingMode: NowPlayingDisplayMode;
+  ambientAudioReactive: boolean;
 }
 export const DEFAULT_SETTINGS = {
   albumGrouping: "metadata",
@@ -50,6 +59,8 @@ export const DEFAULT_SETTINGS = {
   },
   theme: "system",
   visualizer: { enabled: false, mode: "spectrum", frameRate: 30 },
+  nowPlayingMode: "standard",
+  ambientAudioReactive: true,
 } as const satisfies AppSettings;
 
 export function isAlbumGrouping(value: unknown): value is AlbumGrouping {
@@ -80,6 +91,10 @@ export function isVisualizerFrameRate(value: unknown): value is VisualizerFrameR
   return value === 30 || value === 60;
 }
 
+export function isNowPlayingDisplayMode(value: unknown): value is NowPlayingDisplayMode {
+  return value === "standard" || value === "record" || value === "ambient";
+}
+
 function fields(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
@@ -95,7 +110,8 @@ function parseSort<V extends SortView>(view: V, value: unknown): SortOrder<V> {
 }
 
 export function parseSettings(value: unknown): AppSettings {
-  const { albumGrouping, librarySort, theme, visualizer } = fields(value);
+  const { albumGrouping, librarySort, theme, visualizer, nowPlayingMode, ambientAudioReactive } =
+    fields(value);
   const { tracks, albumTracks, albums, artists } = fields(librarySort);
   const { enabled, mode, frameRate } = fields(visualizer);
   return {
@@ -114,5 +130,12 @@ export function parseSettings(value: unknown): AppSettings {
         ? frameRate
         : DEFAULT_SETTINGS.visualizer.frameRate,
     },
+    nowPlayingMode: isNowPlayingDisplayMode(nowPlayingMode)
+      ? nowPlayingMode
+      : DEFAULT_SETTINGS.nowPlayingMode,
+    ambientAudioReactive:
+      typeof ambientAudioReactive === "boolean"
+        ? ambientAudioReactive
+        : DEFAULT_SETTINGS.ambientAudioReactive,
   };
 }

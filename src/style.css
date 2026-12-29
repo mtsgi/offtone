@@ -74,6 +74,7 @@
 .now-playing {
   position: fixed;
   inset: 0;
+  isolation: isolate;
   width: 100%;
   max-width: none;
   height: 100%;
@@ -84,8 +85,64 @@
   color: var(--ui-text);
   background: var(--ui-bg);
 }
+.now-playing[data-display-mode="ambient"] {
+  background: var(--ambient-bg, var(--ui-bg));
+}
 .now-playing::backdrop {
   background: rgb(0 0 0 / 0.6);
+}
+.now-playing-ambient {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--ambient-bg, var(--ui-bg));
+}
+.now-playing[data-display-mode="ambient"][data-lyrics] .now-playing-ambient {
+  opacity: 0.28;
+}
+.ambient-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(clamp(44px, 8vw, 96px));
+  opacity: calc(0.72 + var(--ambient-energy, 0) * 0.2);
+  will-change: transform;
+  animation-play-state: paused;
+}
+.ambient-orb-primary {
+  inset: -18% auto auto -16%;
+  width: min(76vw, 40rem);
+  height: min(76vw, 40rem);
+  background: radial-gradient(
+    circle at center,
+    var(--ambient-orb-1, var(--ui-primary)),
+    transparent 70%
+  );
+  scale: calc(1 + var(--ambient-energy, 0) * 0.14);
+  animation: ambient-drift-primary 22s ease-in-out infinite alternate;
+  animation-play-state: paused;
+}
+.ambient-orb-secondary {
+  inset: auto -18% -18% auto;
+  width: min(80vw, 44rem);
+  height: min(80vw, 44rem);
+  background: radial-gradient(
+    circle at center,
+    var(--ambient-orb-2, var(--ui-primary)),
+    transparent 72%
+  );
+  scale: calc(1 + var(--ambient-energy, 0) * 0.12);
+  animation: ambient-drift-secondary 28s ease-in-out infinite alternate;
+  animation-play-state: paused;
+}
+.now-playing-ambient[data-animating="true"] .ambient-orb {
+  animation-play-state: running;
+}
+.ambient-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 35%, transparent 25%, rgb(0 0 0 / 0.12) 100%);
 }
 .now-playing-content {
   --player-top: max(0.5rem, env(safe-area-inset-top));
@@ -110,6 +167,21 @@
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
+  gap: 0.25rem;
+}
+@media (width < 24rem) {
+  .now-playing-header {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .now-playing-header h2 {
+    text-align: center;
+  }
+}
+.now-playing-header-actions {
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  gap: 0.25rem;
 }
 .icon-button {
   display: grid;
@@ -128,10 +200,122 @@
   padding: 0.5rem 0;
   container-type: size;
 }
-.now-playing-art {
+.now-playing-art-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
   width: min(100cqw, 100cqh, 28rem);
   aspect-ratio: 1;
+}
+.now-playing-art-rotor {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+}
+.now-playing-art {
+  width: 100%;
+  height: 100%;
   border-radius: 0.75rem;
+}
+[data-record] .now-playing-art-stage {
+  border-radius: 9999px;
+  box-shadow:
+    0 14px 36px rgb(0 0 0 / 0.28),
+    0 2px 8px rgb(0 0 0 / 0.18);
+}
+[data-record] .now-playing-art-rotor {
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle at center,
+    #27272a 0%,
+    #18181b 58%,
+    #0f0f12 88%,
+    #27272a 98%,
+    #09090b 100%
+  );
+  animation: record-spin 24s linear infinite;
+  animation-play-state: paused;
+}
+[data-record][data-spinning="true"] .now-playing-art-rotor {
+  animation-play-state: running;
+}
+.record-grooves {
+  position: absolute;
+  inset: 3.5%;
+  border-radius: 9999px;
+  pointer-events: none;
+  background: repeating-radial-gradient(
+    circle at center,
+    rgb(255 255 255 / 0.055) 0 1px,
+    transparent 1px 4px
+  );
+  mask-image: radial-gradient(
+    circle at center,
+    transparent 54%,
+    black 56%,
+    black 98%,
+    transparent 100%
+  );
+}
+[data-record] .now-playing-art {
+  width: 56%;
+  height: 56%;
+  border-radius: 9999px;
+  box-shadow:
+    0 0 0 2px rgb(255 255 255 / 0.14),
+    0 0 0 5px rgb(0 0 0 / 0.55);
+}
+[data-record] .art-placeholder {
+  width: 44%;
+  height: 44%;
+  opacity: 0.65;
+}
+.record-spindle {
+  position: absolute;
+  width: 6.5%;
+  height: 6.5%;
+  min-width: 0.4rem;
+  min-height: 0.4rem;
+  border-radius: 9999px;
+  pointer-events: none;
+  background: var(--ui-bg);
+  border: 2px solid rgb(255 255 255 / 0.35);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.45);
+}
+.record-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  pointer-events: none;
+  background: conic-gradient(
+    from 25deg,
+    transparent 0deg 40deg,
+    rgb(255 255 255 / 0.09) 62deg,
+    transparent 86deg 220deg,
+    rgb(255 255 255 / 0.07) 245deg,
+    transparent 272deg 360deg
+  );
+}
+.now-playing[data-display-mode="ambient"]:not([data-lyrics]) .now-playing-art {
+  box-shadow: 0 18px 44px rgb(0 0 0 / 0.26);
+}
+.now-playing[data-display-mode="ambient"]:not([data-lyrics]) .now-playing-info,
+.now-playing[data-display-mode="ambient"]:not([data-lyrics]) .now-playing-controls {
+  background: var(--ambient-scrim, transparent);
+  padding-inline: 0.75rem;
+}
+.now-playing[data-display-mode="ambient"]:not([data-lyrics]) .now-playing-info {
+  border-radius: 1rem 1rem 0 0;
+  padding-top: 0.65rem;
+}
+.now-playing[data-display-mode="ambient"]:not([data-lyrics]) .now-playing-controls {
+  border-radius: 0 0 1rem 1rem;
+  padding-bottom: 0.5rem;
+}
+.now-playing[data-display-mode="ambient"] .now-playing-position {
+  accent-color: var(--ambient-accent, var(--ui-primary));
 }
 .now-playing-art-detail {
   opacity: 0;
@@ -493,6 +677,30 @@
 .queue-list button:first-child {
   justify-content: flex-start;
 }
+@keyframes record-spin {
+  from {
+    rotate: 0deg;
+  }
+  to {
+    rotate: 360deg;
+  }
+}
+@keyframes ambient-drift-primary {
+  from {
+    translate: -3% -2%;
+  }
+  to {
+    translate: 6% 5%;
+  }
+}
+@keyframes ambient-drift-secondary {
+  from {
+    translate: 4% 3%;
+  }
+  to {
+    translate: -5% -4%;
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
   .lyrics-line {
     transition:
@@ -522,8 +730,14 @@
     transition:
       translate 160ms ease-out,
       opacity 160ms ease-out,
+      background-color 360ms ease-out,
       display 160ms allow-discrete,
       overlay 160ms allow-discrete;
+  }
+  .now-playing-ambient {
+    transition:
+      background-color 420ms ease-out,
+      opacity 200ms ease-out;
   }
   .now-playing:not([open]) {
     opacity: 0;
@@ -542,5 +756,9 @@
   [data-slot="content"] {
     animation-duration: 0s !important;
     transition-duration: 0s !important;
+  }
+  [data-record] .now-playing-art-rotor,
+  .ambient-orb {
+    animation: none !important;
   }
 }

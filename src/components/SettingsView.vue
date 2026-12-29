@@ -7,11 +7,18 @@ import { onMounted, ref } from "vue";
 import { storeToRefs } from "pinia";
 import { useSettingsStore } from "../stores/settings";
 import type { AlbumGrouping } from "../lib/music-catalog";
-import { SORT_KEYS, SORT_LABELS, type SortView, type Theme } from "../lib/settings";
+import {
+  NOW_PLAYING_MODES,
+  SORT_KEYS,
+  SORT_LABELS,
+  type NowPlayingDisplayMode,
+  type SortView,
+  type Theme,
+} from "../lib/settings";
 
 const emit = defineEmits<{ back: [] }>();
 const settings = useSettingsStore();
-const { albumGrouping, librarySort, theme, ready, saving, saveFailed, status } =
+const { albumGrouping, librarySort, theme, nowPlayingMode, ready, saving, saveFailed, status } =
   storeToRefs(settings);
 const heading = ref<HTMLHeadingElement>();
 const choices: { value: AlbumGrouping; label: string; description: string }[] = [
@@ -35,6 +42,27 @@ const themeChoices: { value: Theme; label: string }[] = [
   { value: "system", label: "システム設定に合わせる（初期設定）" },
   { value: "light", label: "ライト" },
   { value: "dark", label: "ダーク" },
+];
+const nowPlayingModeChoices: {
+  value: NowPlayingDisplayMode;
+  label: string;
+  description: string;
+}[] = [
+  {
+    value: "standard",
+    label: `${NOW_PLAYING_MODES.standard}（初期設定）`,
+    description: "ジャケットと操作を見やすく表示",
+  },
+  {
+    value: "record",
+    label: NOW_PLAYING_MODES.record,
+    description: "再生中にジャケットをレコード盤のように回転",
+  },
+  {
+    value: "ambient",
+    label: NOW_PLAYING_MODES.ambient,
+    description: "ジャケットの色から穏やかな背景を生成",
+  },
 ];
 const selectClass =
   "mt-1 block min-h-11 w-full rounded-md border border-(--ui-text-muted) bg-default px-3 text-base text-default focus-visible:outline-2 focus-visible:outline-primary";
@@ -165,6 +193,27 @@ onMounted(() => heading.value?.focus());
             @change="settings.setTheme(choice.value)"
           />
           <span class="font-medium">{{ choice.label }}</span>
+        </label>
+      </fieldset>
+      <fieldset class="space-y-3" :disabled="!ready">
+        <legend class="mb-3 font-medium">再生画面の表示モード</legend>
+        <label
+          v-for="choice in nowPlayingModeChoices"
+          :key="choice.value"
+          class="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-default p-4 has-checked:border-primary has-focus-visible:outline-2"
+        >
+          <input
+            type="radio"
+            name="settings-now-playing-mode"
+            :value="choice.value"
+            :checked="nowPlayingMode === choice.value"
+            class="mt-1 shrink-0 accent-primary"
+            @change="settings.setNowPlayingMode(choice.value)"
+          />
+          <span class="min-w-0 space-y-1">
+            <span class="block font-medium">{{ choice.label }}</span>
+            <span class="block text-sm text-muted">{{ choice.description }}</span>
+          </span>
         </label>
       </fieldset>
     </section>
