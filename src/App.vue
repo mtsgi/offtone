@@ -34,6 +34,7 @@ import FolderStatus from "./components/FolderStatus.vue";
 import PlaylistBrowser from "./components/PlaylistBrowser.vue";
 import { usePlayerStore } from "./stores/player";
 import { usePlaylistsStore } from "./stores/playlists";
+import { useSmartPlaylistsStore } from "./stores/smart-playlists";
 import { useListeningActivity } from "./composables/listening-activity";
 import UpdateNotice from "./components/UpdateNotice.vue";
 import { useLibraryStore } from "./stores/library";
@@ -42,6 +43,7 @@ const library = useLibraryStore();
 const settings = useSettingsStore();
 const player = usePlayerStore();
 const playlists = usePlaylistsStore();
+const smartPlaylists = useSmartPlaylistsStore();
 const view = shallowRef(homeView);
 const defaultLibrary = (): LibraryPage => ({ screen: "library", tab: "tracks" });
 const libraryPage = shallowRef<LibraryPage>(defaultLibrary());
@@ -80,11 +82,20 @@ const viewHistory = createViewHistory(window, (next) => {
     libraryVisited.value = true;
     libraryPage.value = page;
   }
+  const openingManual = page.screen === "playlists" && !!page.id && page.kind !== "smart";
+  const openingSmart = page.screen === "playlists" && !!page.id && page.kind === "smart";
   if (
     previous.page.screen === "playlists" &&
-    (page.screen !== "playlists" || (!page.id && (playlists.selected || previous.page.id)))
+    !openingManual &&
+    (playlists.selected || (previous.page.id && previous.page.kind !== "smart"))
   )
     playlists.close();
+  if (
+    previous.page.screen === "playlists" &&
+    !openingSmart &&
+    (smartPlaylists.selected || (previous.page.id && previous.page.kind === "smart"))
+  )
+    smartPlaylists.close();
   view.value = next;
   if (previous.settings === next.settings && (previous.page === page || previous.nowPlaying))
     return;
@@ -139,10 +150,15 @@ const viewHistory = createViewHistory(window, (next) => {
       )?.focus({ preventScroll: true });
     } else if (page.screen === "playlists") {
       const previousId = previous.page.screen === "playlists" ? previous.page.id : undefined;
+      const previousSmart = previous.page.screen === "playlists" && previous.page.kind === "smart";
       const opener =
         previousId &&
-        [...document.querySelectorAll<HTMLElement>("[data-playlist]")].find(
-          (el) => el.dataset.playlist === previousId,
+        [
+          ...document.querySelectorAll<HTMLElement>(
+            previousSmart ? "[data-smart-playlist]" : "[data-playlist]",
+          ),
+        ].find(
+          (el) => (previousSmart ? el.dataset.smartPlaylist : el.dataset.playlist) === previousId,
         );
       (opener || document.querySelector<HTMLElement>("#playlists h2"))?.focus();
     }
@@ -168,22 +184,40 @@ function updateLibrary(page: LibraryPage) {
   if (view.value.page.screen === "library") viewHistory.replacePage(page);
 }
 async function openPlaylist(id: string) {
+  smartPlaylists.close();
   viewHistory.showPage({ screen: "playlists" });
   const source = view.value.page;
   await playlists.open(id);
   if (view.value.page === source && playlists.selected?.id === id)
-    viewHistory.replacePage({ screen: "playlists", id });
+    viewHistory.replacePage({ screen: "playlists", id, kind: "manual" });
   else if (
     playlists.selected?.id === id &&
-    (view.value.page.screen !== "playlists" || view.value.page.id !== id)
+    (view.value.page.screen !== "playlists" ||
+      view.value.page.id !== id ||
+      view.value.page.kind === "smart")
   )
     playlists.close();
 }
+function openSmartPlaylist(id: string) {
+  playlists.close();
+  if (smartPlaylists.open(id)) viewHistory.showPage({ screen: "playlists", id, kind: "smart" });
+}
+watchEffect(() => {
+  smartPlaylists.setActive(view.value.page.screen === "playlists" && !view.value.settings);
+});
 watch(
   () => playlists.selected?.id,
   (id, previous) => {
     const page = view.value.page;
-    if (!id && previous && page.screen === "playlists" && page.id)
+    if (!id && previous && page.screen === "playlists" && page.id && page.kind !== "smart")
+      viewHistory.replacePage({ screen: "playlists" });
+  },
+);
+watch(
+  () => smartPlaylists.selected?.id,
+  (id, previous) => {
+    const page = view.value.page;
+    if (!id && previous && page.screen === "playlists" && page.id && page.kind === "smart")
       viewHistory.replacePage({ screen: "playlists" });
   },
 );
@@ -281,6 +315,7 @@ onMounted(() => {
             <PlaylistBrowser
               :key="library.rootRevision"
               @open="openPlaylist"
+              @open-smart="openSmartPlaylist"
               @back="showMain('playlists')"
             />
           </UContainer>

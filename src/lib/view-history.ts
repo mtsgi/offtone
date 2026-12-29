@@ -2,10 +2,11 @@ export type HomeDetail = "favorites" | "recent" | "most-played" | "recent-albums
 export type MainScreen = "home" | "library" | "playlists";
 export type LibraryTab = "tracks" | "albums" | "artists" | "folders";
 export type LibraryPage = { screen: "library"; tab: LibraryTab; group?: string; folder?: string };
+export type PlaylistKind = "manual" | "smart";
 export type Page =
   | { screen: "home"; detail?: HomeDetail }
   | LibraryPage
-  | { screen: "playlists"; id?: string };
+  | { screen: "playlists"; id?: string; kind?: PlaylistKind };
 export interface AppView {
   page: Page;
   settings: boolean;
