@@ -3,17 +3,70 @@ import DiagnosticsPanel from "./DiagnosticsPanel.vue";
 import AudioVisualizerControls from "./AudioVisualizerControls.vue";
 import UContainer from "@nuxt/ui/components/Container.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
-import { onMounted, ref } from "vue";
+import { computed, onMounted, onScopeDispose, ref, watchEffect } from "vue";
 import { storeToRefs } from "pinia";
+import { formatFullLocalDate } from "../lib/insights-report";
+import { formatLocalDate, getInsightsMeta } from "../lib/listening-insights";
+import { useInsightsStore } from "../stores/insights";
+import { useLibraryStore } from "../stores/library";
 import { useSettingsStore } from "../stores/settings";
 import type { AlbumGrouping } from "../lib/music-catalog";
 import { SORT_KEYS, SORT_LABELS, type SortView, type Theme } from "../lib/settings";
 
 const emit = defineEmits<{ back: [] }>();
 const settings = useSettingsStore();
+const library = useLibraryStore();
+const insights = useInsightsStore();
 const { albumGrouping, librarySort, theme, ready, saving, saveFailed, status } =
   storeToRefs(settings);
 const heading = ref<HTMLHeadingElement>();
+const trackingStartedAt = ref<number>();
+const resetNotice = ref("");
+let metaGeneration = 0;
+
+onScopeDispose(() => {
+  metaGeneration++;
+});
+
+watchEffect(() => {
+  const rootId = library.needsPermission ? undefined : library.rootId;
+  const revision = rootId ? insights.revisions.get(rootId) : undefined;
+  void revision;
+  trackingStartedAt.value = undefined;
+  if (!rootId) return;
+  const visit = ++metaGeneration;
+  void getInsightsMeta(rootId)
+    .then((meta) => {
+      if (visit === metaGeneration) trackingStartedAt.value = meta.trackingStartedAt;
+    })
+    .catch(() => {
+      if (visit === metaGeneration) trackingStartedAt.value = undefined;
+    });
+});
+
+const trackingStartLabel = computed(() =>
+  trackingStartedAt.value !== undefined
+    ? formatFullLocalDate(formatLocalDate(trackingStartedAt.value))
+    : undefined,
+);
+
+async function resetInsights() {
+  const rootId = library.rootId;
+  if (
+    !rootId ||
+    !window.confirm(
+      `「${library.folderName}」のリスニング統計（実聴時間・日別集計）をすべてリセットしますか？\n※ 再生履歴・累積再生回数は保持されます。`,
+    )
+  ) {
+    return;
+  }
+  resetNotice.value = "";
+  await insights.clear(rootId);
+  if (!insights.clearErrors.get(rootId)) {
+    resetNotice.value = "リスニング統計をリセットしました。";
+  }
+}
+
 const choices: { value: AlbumGrouping; label: string; description: string }[] = [
   {
     value: "metadata",
@@ -171,6 +224,35 @@ onMounted(() => heading.value?.focus());
     <section aria-labelledby="settings-visualizer" class="space-y-4">
       <h3 id="settings-visualizer" class="font-semibold">オーディオビジュアライザー</h3>
       <AudioVisualizerControls />
+    </section>
+    <section aria-labelledby="settings-insights" class="space-y-3">
+      <h3 id="settings-insights" class="font-semibold">リスニング統計（Insights）</h3>
+      <p v-if="!library.rootId" class="text-sm text-muted">
+        音楽フォルダーを選択すると、フォルダーごとのリスニング統計を管理できます。
+      </p>
+      <template v-else>
+        <p class="text-sm text-muted">
+          対象フォルダー：「{{ library.folderName }}」
+          <template v-if="trackingStartLabel">（記録開始：{{ trackingStartLabel }}）</template>
+          <template v-else>（まだ統計が記録されていません）</template>
+        </p>
+        <p v-if="insights.clearErrors.get(library.rootId)" role="alert" class="text-sm text-error">
+          {{ insights.clearErrors.get(library.rootId) }}
+        </p>
+        <p v-else-if="resetNotice" role="status" class="text-sm text-muted">
+          {{ resetNotice }}
+        </p>
+        <UButton
+          color="error"
+          variant="outline"
+          icon="i-lucide-trash-2"
+          class="min-h-11"
+          :disabled="insights.clearing.has(library.rootId)"
+          @click="resetInsights"
+        >
+          リスニング統計をリセット
+        </UButton>
+      </template>
     </section>
     <DiagnosticsPanel />
   </UContainer>

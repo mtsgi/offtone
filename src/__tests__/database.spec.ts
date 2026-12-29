@@ -17,9 +17,13 @@ import { trackId } from "../lib/catalog";
 import type { SavedPlayback } from "../lib/playback-session";
 import { parseSettings } from "../lib/settings";
 import { beginPlayAttempt, getPlayStats, listPlayHistory, recordPlay } from "../lib/play-history";
+import { loadInsightsSnapshot } from "../lib/listening-insights";
 
-const STORES_V3 = [
+const STORES_V5 = [
   "favorites",
+  "listeningDaily",
+  "listeningDailyTracks",
+  "listeningTrackTotals",
   "playHistory",
   "playStats",
   "playlistEntries",
@@ -39,12 +43,15 @@ function open(version: number): Promise<IDBDatabase> {
         const tracks = request.result.createObjectStore("tracks", { keyPath: "id" });
         tracks.createIndex("rootId", "rootId");
       }
-      if (version === 3) {
+      if (version >= 3 && version <= 4) {
         request.result.createObjectStore("favorites", { keyPath: "trackId" });
         request.result.createObjectStore("playlists", { keyPath: "id" });
         request.result.createObjectStore("playlistEntries", { keyPath: "id" });
         const history = request.result.createObjectStore("playHistory", { keyPath: "id" });
         history.createIndex("byRootPlayedAt", ["rootId", "playedAt"]);
+        if (version === 4) {
+          history.createIndex("byRootAttempt", ["rootId", "attemptSequence"], { unique: true });
+        }
         const stats = request.result.createObjectStore("playStats", { keyPath: "trackId" });
         stats.createIndex("byRootLastPlayedAt", ["rootId", "lastPlayedAt"]);
         stats.createIndex("byRootPlayCount", ["rootId", "playCount", "lastPlayedAt"]);
@@ -76,7 +83,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("IndexedDB v4", () => {
+describe("IndexedDB v5", () => {
   it("新規 DB にフォルダー・設定・タグ・ルート別の再生状態を保存する", async () => {
     const dir = folder("a");
     const rootId = await saveDirectory(dir);
@@ -114,8 +121,8 @@ describe("IndexedDB v4", () => {
     expect(await loadDirectory()).toEqual(dir);
     expect(await loadSettings()).toEqual(settings);
     expect(await getTrack(id)).toEqual(record);
-    const db = await open(4);
-    expect([...db.objectStoreNames]).toEqual(STORES_V3);
+    const db = await open(5);
+    expect([...db.objectStoreNames]).toEqual(STORES_V5);
     db.close();
   });
 
@@ -150,8 +157,8 @@ describe("IndexedDB v4", () => {
     expect(await loadDirectory()).toEqual(folder("legacy"));
     const id = await saveDirectory(folder("legacy"));
     expect(await saveDirectory(folder("legacy"))).toBe(id);
-    const upgraded = await open(4);
-    expect([...upgraded.objectStoreNames]).toEqual(STORES_V3);
+    const upgraded = await open(5);
+    expect([...upgraded.objectStoreNames]).toEqual(STORES_V5);
     const request = upgraded.transaction("settings").objectStore("settings").get("another-setting");
     await new Promise<void>((resolve) => {
       request.onsuccess = () => resolve();
@@ -210,8 +217,8 @@ describe("IndexedDB v4", () => {
     expect(preserved).toMatchObject(track);
     expect(preserved?.artwork?.type).toBe("image/png");
     expect(await preserved?.artwork?.text()).toBe("thumbnail");
-    const upgraded = await open(4);
-    expect([...upgraded.objectStoreNames]).toEqual(STORES_V3);
+    const upgraded = await open(5);
+    expect([...upgraded.objectStoreNames]).toEqual(STORES_V5);
     upgraded.close();
   });
 
@@ -242,11 +249,46 @@ describe("IndexedDB v4", () => {
       true,
     );
     expect(await getPlayStats(rootId, track)).toMatchObject({ playCount: 9, lastPlayedAt: 200 });
-    const upgraded = await open(4);
+    const upgraded = await open(5);
     const favorites = upgraded.transaction("favorites").objectStore("favorites").get(track);
     await new Promise<void>((resolve) => (favorites.onsuccess = () => resolve()));
     expect(favorites.result).toEqual({ trackId: track, rootId, addedAt: 5 });
     upgraded.close();
+  });
+
+  it("v4 の既存データを保持して v5 へアップグレードし、過去の再生時間を推測補完しない", async () => {
+    const rootId = "legacy-v4";
+    const track = trackId(rootId, "old.mp3");
+    const db = await open(4);
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(["settings", "playHistory", "playStats"], "readwrite");
+      tx.objectStore("settings").put({ lastAttempt: 1 }, ["play-history-order", rootId]);
+      tx.objectStore("playHistory").put({
+        id: "old-play",
+        rootId,
+        trackId: track,
+        playedAt: 1_700_000_000_000,
+        attemptSequence: 1,
+      });
+      tx.objectStore("playStats").put({
+        trackId: track,
+        rootId,
+        playCount: 42,
+        lastPlayedAt: 1_700_000_000_000,
+      });
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+
+    // Existing playStats and playHistory stay intact.
+    expect(await getPlayStats(rootId, track)).toMatchObject({ playCount: 42 });
+    expect(await listPlayHistory(rootId)).toHaveLength(1);
+    // Insights stores start clean with no guessed backfill from legacy history.
+    const snapshot = await loadInsightsSnapshot(rootId, { includeTotals: true });
+    expect(snapshot.daily).toEqual([]);
+    expect(snapshot.trackTotals).toEqual([]);
+    expect(snapshot.meta.trackingStartedAt).toBeUndefined();
   });
 
   it("容量不足などの保存失敗を伝え、既存の選択を維持する", async () => {

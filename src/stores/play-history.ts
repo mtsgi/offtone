@@ -8,8 +8,10 @@ import {
   recordPlay,
   type PlayAttempt,
 } from "../lib/play-history";
+import { useInsightsStore } from "./insights";
 
 export const usePlayHistoryStore = defineStore("play-history", () => {
+  const insights = useInsightsStore();
   const revisions = shallowReactive(new Map<RootId, number>());
   const clears = shallowReactive(new Map<RootId, number>());
   const errors = shallowReactive(new Map<RootId, string>());
@@ -69,6 +71,7 @@ export const usePlayHistoryStore = defineStore("play-history", () => {
       if (recorded) {
         errors.delete(rootId);
         changed(rootId);
+        insights.notifyChanged(rootId);
       }
     } catch {
       errors.set(rootId, "再生履歴を保存できませんでした。");

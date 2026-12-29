@@ -3,13 +3,18 @@ import UAlert from "@nuxt/ui/components/Alert.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
 import UContainer from "@nuxt/ui/components/Container.vue";
 import UEmpty from "@nuxt/ui/components/Empty.vue";
-import { computed } from "vue";
+import UIcon from "@nuxt/ui/components/Icon.vue";
+import { computed, onScopeDispose, shallowRef, watch, watchEffect } from "vue";
 import type { Page, HomeDetail } from "../lib/view-history";
 import type { ListeningList } from "../composables/listening-activity";
+import { formatListeningDuration, resolvePeriodWindow } from "../lib/insights-report";
+import { loadDailyListeningSummary } from "../lib/listening-insights";
+import { useInsightsStore } from "../stores/insights";
 import { useLibraryStore } from "../stores/library";
 import { usePlaylistsStore } from "../stores/playlists";
 import AlbumGrid from "./AlbumGrid.vue";
 import FavoritesView from "./FavoritesView.vue";
+import InsightsView from "./InsightsView.vue";
 import PlayHistory from "./PlayHistory.vue";
 import TrackList from "./TrackList.vue";
 
@@ -21,17 +26,19 @@ const props = defineProps<{
 const emit = defineEmits<{ navigate: [page: Page]; playlist: [id: string] }>();
 const library = useLibraryStore();
 const playlists = usePlaylistsStore();
+const insights = useInsightsStore();
 const shortcuts = [
   { key: "favorites", label: "お気に入り", icon: "i-lucide-heart" },
   { key: "playlists", label: "プレイリスト", icon: "i-lucide-list-music" },
   { key: "recent", label: "最近聴いた曲", icon: "i-lucide-history" },
   { key: "most-played", label: "よく聴く曲", icon: "i-lucide-chart-no-axes-column-increasing" },
 ] as const;
-const labels = {
+const labels: Record<HomeDetail, string> = {
   favorites: "お気に入り",
   recent: "最近聴いた曲",
   "most-played": "よく聴く曲",
   "recent-albums": "最近聴いたアルバム",
+  insights: "リスニング統計",
 };
 const historyList = computed(() =>
   props.detail === "most-played" ? props.frequent : props.recent,
@@ -43,6 +50,54 @@ const sections = computed(
       { key: "most-played", rows: props.frequent.playable.value.slice(0, 5) },
     ] as const,
 );
+
+const weekPreview = shallowRef<{ listenedMs: number; playCount: number }>();
+let previewGeneration = 0;
+
+watch(
+  () => [library.rootId, library.rootRevision, library.needsPermission] as const,
+  () => {
+    previewGeneration++;
+    weekPreview.value = undefined;
+  },
+  { flush: "sync" },
+);
+
+onScopeDispose(() => {
+  previewGeneration++;
+});
+
+watchEffect(() => {
+  const rootId = library.needsPermission ? undefined : library.rootId;
+  const revision = rootId ? insights.revisions.get(rootId) : undefined;
+  void revision;
+  if (!rootId || library.busy || props.detail) return;
+  const win = resolvePeriodWindow("week");
+  const visit = ++previewGeneration;
+  void loadDailyListeningSummary(rootId, win.startDate, win.endDate)
+    .then((daily) => {
+      if (visit !== previewGeneration) return;
+      let listenedMs = 0;
+      let playCount = 0;
+      for (const day of daily) {
+        listenedMs += day.listenedMs;
+        playCount += day.playCount;
+      }
+      weekPreview.value = { listenedMs, playCount };
+    })
+    .catch(() => {
+      if (visit === previewGeneration) weekPreview.value = undefined;
+    });
+});
+
+const insightsSubtitle = computed(() => {
+  const summary = weekPreview.value;
+  if (!summary || (summary.listenedMs <= 0 && summary.playCount <= 0)) {
+    return "実聴時間・ランキング・日別グラフを振り返る";
+  }
+  return `過去7日：${formatListeningDuration(summary.listenedMs)} · ${summary.playCount} 回再生`;
+});
+
 function open(detail: HomeDetail | "playlists") {
   emit("navigate", detail === "playlists" ? { screen: "playlists" } : { screen: "home", detail });
 }
@@ -68,6 +123,7 @@ function openAlbum(group: string) {
       </h2>
     </div>
     <template v-if="detail === 'favorites'"><FavoritesView /></template>
+    <InsightsView v-else-if="detail === 'insights'" @navigate="emit('navigate', $event)" />
     <PlayHistory
       v-else-if="detail === 'recent' || detail === 'most-played'"
       :rows="historyList.rows.value"
@@ -114,6 +170,28 @@ function openAlbum(group: string) {
           >{{ item.label }}</UButton
         >
       </div>
+      <button
+        type="button"
+        data-home-link="insights"
+        class="flex min-h-16 w-full items-center gap-3 rounded-xl border border-default bg-default px-4 py-3 text-left transition-colors hover:bg-elevated/60 focus-visible:outline-2 focus-visible:outline-primary"
+        @click="open('insights')"
+      >
+        <span
+          class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
+          aria-hidden="true"
+        >
+          <UIcon name="i-lucide-chart-no-axes-column-increasing" class="size-5" />
+        </span>
+        <span class="min-w-0 flex-1">
+          <span class="block font-medium">offtone Insights（リスニング統計）</span>
+          <span class="block truncate text-xs text-muted">{{ insightsSubtitle }}</span>
+        </span>
+        <UIcon
+          name="i-lucide-chevron-right"
+          class="size-5 shrink-0 text-muted"
+          aria-hidden="true"
+        />
+      </button>
       <section v-if="recent.albums.value.length" class="space-y-2">
         <div class="flex items-center justify-between">
           <h3 class="font-semibold">{{ labels["recent-albums"] }}</h3>

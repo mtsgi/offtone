@@ -29,7 +29,9 @@ function detail(stats?: PlayStats) {
 function clear() {
   if (
     library.rootId &&
-    window.confirm(`「${library.folderName}」の再生履歴と再生回数をすべて削除しますか？`)
+    window.confirm(
+      `「${library.folderName}」の再生履歴と再生回数をすべて削除しますか？（リスニング統計は保持されます）`,
+    )
   )
     void history.clear(library.rootId);
 }

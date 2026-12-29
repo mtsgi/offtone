@@ -1,4 +1,4 @@
-export type HomeDetail = "favorites" | "recent" | "most-played" | "recent-albums";
+export type HomeDetail = "favorites" | "recent" | "most-played" | "recent-albums" | "insights";
 export type MainScreen = "home" | "library" | "playlists";
 export type LibraryTab = "tracks" | "albums" | "artists" | "folders";
 export type LibraryPage = { screen: "library"; tab: LibraryTab; group?: string; folder?: string };

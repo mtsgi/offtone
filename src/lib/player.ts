@@ -2,7 +2,7 @@ import type { Track } from "./library";
 import { diagnostics } from "./diagnostics";
 import { trackId, type RootId } from "./catalog";
 import { capturePlayback, type SavedPlayback } from "./playback-session";
-import { observePlaybackHistory, type BeginHistoryAttempt } from "./playback-history-observer";
+import { observePlaybackHistory, type BeginPlaybackObservation } from "./playback-history-observer";
 import type { PlaylistEntryId } from "./playlists";
 import { DEFAULT_EQUALIZER, type EqualizerSettings } from "./equalizer";
 import { createAudioProcessing, type AudioRoute } from "./audio-processing";
@@ -54,7 +54,7 @@ const PLAY_RETRY_ERROR = "再生を開始できませんでした。もう一度
 
 export function createPlayer(
   audio: HTMLAudioElement = new Audio(),
-  beginHistoryAttempt?: BeginHistoryAttempt,
+  beginHistoryAttempt?: BeginPlaybackObservation,
   initialEqualizer = DEFAULT_EQUALIZER,
 ) {
   const history = beginHistoryAttempt && observePlaybackHistory(audio, beginHistoryAttempt);
@@ -722,8 +722,13 @@ export function createPlayer(
     )
       return;
     try {
-      history?.progress();
-      audio.currentTime = Math.max(0, Math.min(state.duration, seconds));
+      const target = Math.max(0, Math.min(state.duration, seconds));
+      if (audio.currentTime !== target) {
+        history?.suspendForSeek();
+        audio.currentTime = target;
+      } else {
+        history?.progress();
+      }
       updatePosition();
       log("seek");
     } catch {
@@ -741,9 +746,13 @@ export function createPlayer(
     if (resumePosition !== undefined) {
       if (duration === null) return;
       try {
-        history?.progress();
         const position = Math.min(duration, resumePosition);
-        if (audio.currentTime !== position) audio.currentTime = position;
+        if (audio.currentTime !== position) {
+          history?.suspendForSeek();
+          audio.currentTime = position;
+        } else {
+          history?.progress();
+        }
       } catch {
         // The resource may no longer be seekable.
       }
@@ -819,7 +828,8 @@ export function createPlayer(
   const onDiagnosticEvent = (event: Event) => log(event.type as (typeof diagnosticEvents)[number]);
   const onVisibility = () => {
     log("visibilitychange");
-    history?.progress();
+    if (document.hidden) history?.flush();
+    else history?.progress();
     onPositionEvent();
     if (!document.hidden) recoverAudioProcessing();
   };
@@ -946,7 +956,7 @@ export function createPlayer(
     capturePlayback: (rootId: RootId) => capturePlayback(rootId, state, edited),
     refreshMetadata: syncMedia,
     refreshPosition() {
-      history?.progress();
+      history?.flush();
       onPositionEvent();
     },
     playAt,

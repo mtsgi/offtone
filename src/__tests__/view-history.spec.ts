@@ -78,6 +78,11 @@ describe("view history", () => {
   });
   it("constructs the correct parent for direct links and track menus", () => {
     const h = setup();
+    h.controller.showPage({ screen: "home", detail: "insights" });
+    expect(h.browser.history.state.__offtoneView).toMatchObject({ depth: 1 });
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0]).toEqual(homeView);
+
     h.controller.showPage({ screen: "home", detail: "recent" });
     h.controller.showPage({ screen: "playlists", id: "mix" });
     h.controller.pushLayer("actions");
