@@ -1,11 +1,12 @@
 const DATABASE = "offtone";
-const VERSION = 4;
+const VERSION = 5;
 export const SETTINGS = "settings";
 export const ROOTS = "roots";
 export const TRACKS = "tracks";
 export const FAVORITES = "favorites";
 export const PLAYLISTS = "playlists";
 export const PLAYLIST_ENTRIES = "playlistEntries";
+export const SMART_PLAYLISTS = "smartPlaylists";
 export const PLAY_HISTORY = "playHistory";
 export const PLAY_STATS = "playStats";
 export const PLAY_HISTORY_LIMIT = 1000;
@@ -96,6 +97,10 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (event.oldVersion < 3) addLibraryStores(db);
       if (event.oldVersion < 4) addHistoryAttemptOrder(open.transaction!);
+      if (!db.objectStoreNames.contains(SMART_PLAYLISTS)) {
+        const smartPlaylists = db.createObjectStore(SMART_PLAYLISTS, { keyPath: "id" });
+        smartPlaylists.createIndex("byRootUpdatedAt", ["rootId", "updatedAt"]);
+      }
     };
     open.onblocked = () => {
       settled = true;

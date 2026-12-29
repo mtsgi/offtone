@@ -90,6 +90,22 @@ describe("view history", () => {
     h.pop();
     expect(h.changed.mock.lastCall?.[0]).toEqual(homeView);
   });
+  it("supports smart playlist detail pages and backs through overlays to playlists and home", () => {
+    const h = setup();
+    h.controller.showPage({ screen: "playlists", id: "smart-1", kind: "smart" });
+    h.controller.pushLayer("edit-smart-playlist");
+    expect(h.browser.history.state.__offtoneView).toMatchObject({ depth: 3 });
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0].page).toEqual({
+      screen: "playlists",
+      id: "smart-1",
+      kind: "smart",
+    });
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0].page).toEqual({ screen: "playlists" });
+    h.pop();
+    expect(h.changed.mock.lastCall?.[0]).toEqual(homeView);
+  });
   it("discards obsolete ancestors under settings and ignores abandoned forward entries", () => {
     const h = setup();
     h.controller.showPage({ screen: "library", tab: "folders", folder: "A/B" });

@@ -120,6 +120,7 @@ export const useFavoritesStore = defineStore("favorites", () => {
   onScopeDispose(() => generation++);
 
   return {
+    ids,
     tracks,
     missingCount,
     loading,

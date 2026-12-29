@@ -14,18 +14,27 @@ import TrackMenu from "./TrackMenu.vue";
 const props = defineProps<{
   tracks?: Track[];
   entries?: { id: string; trackId: string; track?: Track }[];
+  customPlay?: boolean;
+  ariaLabel?: string;
 }>();
-const emit = defineEmits<{ playEntry: [id: string] }>();
+const emit = defineEmits<{ playEntry: [id: string]; playTrack: [track: Track, index: number] }>();
 const slots = defineSlots<{ "track-detail"?(props: { track: Track }): unknown }>();
 const player = usePlayerStore();
 const playing = computed(() => player.playing);
 const rows = computed(
   () =>
-    props.entries?.map((entry) => ({
+    props.entries?.map((entry, index) => ({
       key: entry.id,
+      index,
       track: entry.track,
       missing: entry.track ? undefined : (JSON.parse(entry.trackId)[1] as string),
-    })) ?? (props.tracks ?? []).map((track) => ({ key: track.path, track, missing: undefined })),
+    })) ??
+    (props.tracks ?? []).map((track, index) => ({
+      key: track.path,
+      index,
+      track,
+      missing: undefined,
+    })),
 );
 const currentRow = computed(() =>
   props.entries ? player.currentEntry?.playlistEntryId : player.current?.path,
@@ -38,15 +47,16 @@ const menu = useViewLayer(
     list.value?.querySelector<HTMLElement>("[aria-haspopup]") ??
     list.value?.closest("main")?.querySelector<HTMLElement>("h2"),
 );
-const selected = shallowRef<{ key: string; track: Track; anchor: HTMLElement }>();
-function play(track: Track, key: string) {
+const selected = shallowRef<{ key: string; index: number; track: Track; anchor: HTMLElement }>();
+function play(track: Track, key: string, index: number) {
   if (props.entries) return emit("playEntry", key);
+  if (props.customPlay) return emit("playTrack", track, index);
   const target = player.resolveTrack(track);
   if (target) void player.playAt(player.tracks.indexOf(target));
 }
-function openMenu(track: Track, key: string, event: MouseEvent) {
+function openMenu(track: Track, key: string, index: number, event: MouseEvent) {
   const anchor = event.currentTarget as HTMLElement;
-  selected.value = { key, track, anchor };
+  selected.value = { key, index, track, anchor };
   menu.show(anchor);
 }
 watch(menu.open, (open) => {
@@ -73,11 +83,11 @@ watch(
 <template>
   <ul
     ref="list"
-    :aria-label="entries ? 'プレイリストの曲' : '曲一覧'"
+    :aria-label="ariaLabel ?? (entries ? 'プレイリストの曲' : '曲一覧')"
     class="divide-y divide-default"
   >
     <li
-      v-for="{ key, track, missing } in rows"
+      v-for="{ key, index, track, missing } in rows"
       :key="key"
       class="grid grid-cols-[minmax(0,1fr)_auto] items-center"
     >
@@ -87,7 +97,7 @@ watch(
           :variant="currentRow === key ? 'soft' : 'ghost'"
           class="min-h-16 justify-start rounded-none text-left"
           :aria-current="currentRow === key ? 'true' : undefined"
-          @click="play(track, key)"
+          @click="play(track, key, index)"
         >
           <span
             class="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded bg-elevated"
@@ -124,7 +134,7 @@ watch(
           :aria-label="`「${trackTitle(track)}」の操作`"
           :aria-haspopup="desktop ? 'menu' : 'dialog'"
           :aria-expanded="menu.open.value && selected?.key === key"
-          @click="openMenu(track, key, $event)"
+          @click="openMenu(track, key, index, $event)"
         />
       </template>
       <div v-else class="min-h-16 px-3 py-2 text-muted">
@@ -138,7 +148,7 @@ watch(
     :track="selected.track"
     :anchor="selected.anchor"
     :desktop="desktop"
-    @play="play(selected.track, selected.key)"
+    @play="play(selected.track, selected.key, selected.index)"
     @close="menu.close"
   />
 </template>
